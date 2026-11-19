@@ -16,6 +16,7 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional
 
 import jmespath
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
@@ -84,8 +85,8 @@ class PageView(VerticalScroll):
     def compose(self) -> ComposeResult:
         meta = self.page.page
         with Horizontal(classes="page-header"):
-            yield Label(meta.title, classes="page-title")
-            yield Label(self._meta_text(), classes="page-meta" + (" fallback-badge" if meta.fallback else ""), id="page-meta")
+            yield Label(meta.title, markup=False, classes="page-title")
+            yield Label(self._meta_text(), markup=False, classes="page-meta" + (" fallback-badge" if meta.fallback else ""), id="page-meta")
             for run_id in self.scheduler.manual_runs():
                 if run_id not in self._slot_runs:   # runs with a panel get their button there
                     yield Button(self._run_label(run_id, header=True), id=f"run-{run_id}", classes="header-action")
@@ -117,7 +118,7 @@ class PageView(VerticalScroll):
                     with Vertical(classes="aside"):
                         for slot in by_region["workspace.aside"]:
                             yield self._component(slot)
-        preview = Static("", id="action-preview", classes="preview")
+        preview = Static("", id="action-preview", markup=False, classes="preview")
         preview.display = False
         yield preview
 
@@ -165,11 +166,18 @@ class PageView(VerticalScroll):
         self._show_progress()
         self._show_busy()
 
+        def back_to_ui(callback: Callable[[Any], None], value: Any) -> None:
+            # a run that finishes after the app closed has nowhere to deliver to
+            try:
+                self.app.call_from_thread(callback, value)
+            except Exception:
+                pass
+
         def work() -> None:
             self.scheduler.execute(
                 run_ids, force=force, args=args,
-                on_start=lambda rid: self.app.call_from_thread(self._started, rid),
-                on_result=lambda result: self.app.call_from_thread(self._deliver, result),
+                on_start=lambda rid: back_to_ui(self._started, rid),
+                on_result=lambda result: back_to_ui(self._deliver, result),
             )
 
         self.run_worker(work, thread=True, group=f"runs-{self.page.page.id}", exit_on_error=False)
@@ -230,10 +238,10 @@ class PageView(VerticalScroll):
         notices = self.query_one("#page-notices", Vertical)
         notices.remove_children()
         failures = [r for r in self.scheduler.results.values() if r.failure and r.run_id not in self.pending]
-        lines = [Static(f"✗ msp {' '.join(r.command.argv)}: {r.failure}", classes="notice") for r in failures]
+        lines = [Static(f"✗ msp {' '.join(r.command.argv)}: {r.failure}", markup=False, classes="notice") for r in failures]
         if self.pending:
             running = ", ".join("msp " + " ".join(self.scheduler.command(r).argv) for r in sorted(self.pending))
-            lines.append(Static(f"⟳ running {running}", classes="progress"))
+            lines.append(Static(f"⟳ running {running}", markup=False, classes="progress"))
         if lines:
             notices.mount(*lines)
 
@@ -323,7 +331,7 @@ class PageView(VerticalScroll):
         line = preview_command(command, args)
         badge = " · needs administrator password" if command.needs_root else ""
         preview = self.query_one("#action-preview", Static)
-        preview.update(f"Would run (preview only, nothing executed{badge}):  {line}")
+        preview.update(Text(f"Would run (preview only, nothing executed{badge}):  {line}"))
         preview.display = True
         self.post_message(ActionPreviewed(self.page.page.id, line))
 

@@ -390,3 +390,60 @@ def test_every_curated_page_and_tab_renders_its_runs():
             assert problems == []
 
     asyncio.run(exercise())
+
+
+def test_data_containing_markup_never_crashes_the_tui():
+    """Live data such as 'kworker [/sbin/init]' crashed the app (Rich MarkupError):
+    every page, tab, table and inspector must render CLI data as plain text."""
+    from textual.widgets import DataTable
+
+    from src.tui_manifest import load_pages
+    from src.tui_pages.page import PageView
+    from src.tui_pages.runtime import run_replay
+
+    POISON = " [/sbin/init] [bold"
+
+    def poison(value):
+        if isinstance(value, str):
+            return value + POISON
+        if isinstance(value, list):
+            return [poison(v) for v in value]
+        if isinstance(value, dict):
+            return {k: poison(v) for k, v in value.items()}
+        return value
+
+    def executor(run_id, command, args):
+        result = run_replay(run_id, command, args)
+        result.data = poison(result.data)
+        result.errors = poison(result.errors)
+        return result
+
+    async def exercise():
+        app = MspTUI(executor=executor)
+        async with app.run_test(size=(180, 50)) as pilot:
+            await pilot.pause(0.2)
+            for page_id, spec in load_pages().items():
+                app.switch_view_id(page_id)
+                await pilot.pause(0.1)
+                page = app._panes[app._current_id]
+                assert isinstance(page, PageView)
+                for tab in [t.id for t in spec.tabs] or [None]:
+                    if tab:
+                        page.show_tab(tab)
+                    await pilot.pause(0.1)
+                    await app.workers.wait_for_complete()
+                    for table in page.query(DataTable):
+                        if table.display and table.row_count > 1:
+                            table.focus()
+                            await pilot.press("down")
+                    await pilot.pause(0.4)                  # debounced selection runs
+                    await app.workers.wait_for_complete()
+                    await pilot.pause(0.1)
+                assert app._exception is None, f"{page_id} crashed"
+            # the poison shows literally rather than being eaten as markup
+            app.switch_view_id("firewall")
+            await pilot.pause(0.2)
+            table = app._panes["firewall"].query(DataTable).first()
+            assert "[/sbin/init]" in str(table.get_row_at(0)[0])
+
+    asyncio.run(exercise())

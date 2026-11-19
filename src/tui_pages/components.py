@@ -165,9 +165,9 @@ class SlotComponent(Vertical):
         if not (self.title or link or self.busy or self.run_button):
             return
         with Horizontal(classes="slot-heading"):
-            yield Label(" ".join(filter(None, [self.title, summary])), classes="eyebrow")
+            yield Label(" ".join(filter(None, [self.title, summary])), markup=False, classes="eyebrow")
             if self.busy:
-                yield Label(str(self.slot.props.get("busy_label", "⟳ updating…")), classes="busy")
+                yield Label(str(self.slot.props.get("busy_label", "⟳ updating…")), markup=False, classes="busy")
             if self.run_button and not self.busy:
                 # the page handles run-<id> buttons (confirming outbound runs first)
                 yield Button(self.run_button, id=f"run-{self.slot.run}", classes="slot-run")
@@ -177,9 +177,9 @@ class SlotComponent(Vertical):
 
     def placeholder(self) -> Optional[Widget]:
         if self.failure:
-            return Static(f"Unavailable: {self.failure}", classes="empty-note")
+            return Static(f"Unavailable: {self.failure}", markup=False, classes="empty-note")
         if not self.loaded:
-            return Static(self.idle_text or "Loading…", classes="empty-note")
+            return Static(self.idle_text or "Loading…", markup=False, classes="empty-note")
         return None
 
     def _dom_key(self) -> str:
@@ -202,7 +202,7 @@ class NoticeBanner(SlotComponent):
         self.display = bool(errors)
         if errors:
             text = "\n".join(f"⚠ {e.get('error') or e.get('message') or json.dumps(e)}" for e in errors)
-            yield Static(text, classes="notice")
+            yield Static(text, markup=False, classes="notice")
 
 
 # ---------------------------------------------------------------- strip
@@ -223,14 +223,14 @@ class StatusStrip(SlotComponent):
             strip.styles.grid_size_columns = int(columns)
         with strip:
             if not self.loaded or self.failure:
-                yield Label("…" if not self.failure else "status unavailable", classes="pill-label")
+                yield Label("…" if not self.failure else "status unavailable", markup=False, classes="pill-label")
                 return
             for key, value in (self.data or {}).items():
                 state = "on" if value is True else "off" if value is False else "unknown"
                 with Horizontal(classes="pill"):
-                    yield Label(self.ctx.field_label(key, self.slot).upper(), classes="pill-label")
+                    yield Label(self.ctx.field_label(key, self.slot).upper(), markup=False, classes="pill-label")
                     yield Label({"on": "ON", "off": "OFF"}.get(state, self.ctx.value_label(value) if not isinstance(value, bool) else "—"),
-                                classes=f"pill-state state-{state}")
+                                markup=False, classes=f"pill-state state-{state}")
 
 
 class KPICell(SlotComponent):
@@ -238,9 +238,9 @@ class KPICell(SlotComponent):
 
     def compose(self) -> ComposeResult:
         with Horizontal(classes="pill kpi"):
-            yield Label(self.title or "", classes="pill-label")
+            yield Label(self.title or "", markup=False, classes="pill-label")
             value = "…" if not self.loaded else "—" if self.failure or self.data is None else str(self.data)
-            yield Label(value, classes="kpi-value")
+            yield Label(value, markup=False, classes="kpi-value")
 
 
 class SeverityChips(SlotComponent):
@@ -308,11 +308,11 @@ class SettingsPanel(SlotComponent):
         for index, (key, value, detail) in enumerate(self._items()):
             with Horizontal(classes="toggle-row"):
                 with Vertical(classes="toggle-text"):
-                    yield Label(self.ctx.field_label(key, self.slot) if isinstance(self.data, dict) else key, classes="toggle-label")
+                    yield Label(self.ctx.field_label(key, self.slot) if isinstance(self.data, dict) else key, markup=False, classes="toggle-label")
                     if detail:
-                        yield Label(detail, classes="toggle-detail")
+                        yield Label(detail, markup=False, classes="toggle-detail")
                 if value is None:
-                    yield Label("Unknown", classes="state-unknown toggle-unknown")
+                    yield Label("Unknown", markup=False, classes="state-unknown toggle-unknown")
                     continue
                 _, _, allowed = self._action(key, not value)
                 yield Switch(value=value, name=key, id=f"toggle-{self._dom_key()}-{index}", disabled=not allowed,
@@ -358,14 +358,14 @@ class RecordTable(SlotComponent):
             yield placeholder
             return
         if not rows:
-            yield Static(self.slot.props.get("empty", "No records returned"), classes="empty-note")
+            yield Static(self.slot.props.get("empty", "No records returned"), markup=False, classes="empty-note")
             return
         limit = self.slot.props.get("limit")
         self._shown = rows[:limit] if limit else rows
         columns = list(self.slot.props.get("columns") or list(rows[0]))
         table = DataTable(cursor_type="row", zebra_stripes=True, id=f"table-{self._dom_key()}")
         for column in columns:
-            table.add_column(self.ctx.field_label(column, self.slot).upper() if self.slot.props.get("compact") else self.ctx.field_label(column, self.slot), key=column)
+            table.add_column(Text(self.ctx.field_label(column, self.slot)), key=column)
         for index, row in enumerate(self._shown):
             table.add_row(*[_cell(self.ctx, row.get(c)) for c in columns], key=str(index))
         if self.slot.props.get("height"):
@@ -378,11 +378,13 @@ class RecordTable(SlotComponent):
             self.post_message(RowSelected(self.slot_key, self._shown[int(event.row_key.value)]))
 
 
-def _cell(ctx: PageContext, value: Any, width: int = 60) -> str:
+def _cell(ctx: PageContext, value: Any, width: int = 60) -> Text:
+    """A table cell as plain Text: CLI data (paths, command lines) may contain
+    ``[/...]``, which DataTable would otherwise parse as markup and crash on."""
     if isinstance(value, (dict, list)):
         value = json.dumps(value)
     text = ctx.value_label(value) if value is None or isinstance(value, (bool, str)) else str(value)
-    return text if len(text) <= width else text[: width - 1] + "…"
+    return Text(text if len(text) <= width else text[: width - 1] + "…")
 
 
 class FindingList(SlotComponent):
@@ -406,14 +408,14 @@ class FindingList(SlotComponent):
             yield placeholder
             return
         if not rows:
-            yield Static(self.slot.props.get("empty", "No findings"), classes="empty-note")
+            yield Static(self.slot.props.get("empty", "No findings"), markup=False, classes="empty-note")
             return
         limit = self.slot.props.get("limit")
         self._shown = rows[:limit] if limit else rows
         columns = ["severity", *self.slot.props.get("columns", ["title", "category"])]
         table = DataTable(cursor_type="row", id=f"table-{self._dom_key()}")
         for column in columns:
-            table.add_column(self.ctx.field_label(column, self.slot).upper(), key=column)
+            table.add_column(Text(self.ctx.field_label(column, self.slot).upper()), key=column)
         for index, row in enumerate(self._shown):
             level = str(row.get("severity", "")).lower()
             cells: List[Any] = [Text(level.upper() or "—", style=SEVERITY_STYLE.get(level, "#8B949E"))]
@@ -497,17 +499,17 @@ class RecordInspector(SlotComponent):
         return buttons
 
     def compose(self) -> ComposeResult:
-        yield from self.heading() if (self.title or self.busy) else [Label("SELECTED", classes="eyebrow")]
+        yield from self.heading() if (self.title or self.busy) else [Label("SELECTED", markup=False, classes="eyebrow")]
         fields = self.slot.props.get("fields")
         if self.slot.run and self.failure:
             yield Static(self.slot.props.get("empty", "Select a row.") if self.failure.startswith("needs ") else f"Unavailable: {self.failure}",
-                         classes="inspector-body")
+                         markup=False, classes="inspector-body")
         elif not self.row:
-            yield Static(self.slot.props.get("empty", "Select a row."), classes="inspector-body")
+            yield Static(self.slot.props.get("empty", "Select a row."), markup=False, classes="inspector-body")
         else:
             keys = fields or [k for k, v in self.row.items() if not isinstance(v, (dict, list))]
-            body = "\n".join(f"{self.ctx.field_label(k, self.slot):<12} {_cell(self.ctx, self.row.get(k), 200)}" for k in keys)
-            yield Static(body, classes="inspector-body")
+            body = "\n".join(f"{self.ctx.field_label(k, self.slot):<12} {_cell(self.ctx, self.row.get(k), 200).plain}" for k in keys)
+            yield Static(body, markup=False, classes="inspector-body")
         buttons = self._buttons()
         if buttons:
             hide_when = self.slot.props.get("hide_when", {})
@@ -555,12 +557,12 @@ class ActionForm(SlotComponent):
 
         props = self.slot.props
         command = self.ctx.command_for(self.run_id)
-        yield Label(self.title or "ACTION", classes="eyebrow")
+        yield Label(self.title or "ACTION", markup=False, classes="eyebrow")
         if command is None:
-            yield Static("No action configured.", classes="empty-note")
+            yield Static("No action configured.", markup=False, classes="empty-note")
             return
         if props.get("unavailable"):
-            yield Static(str(props["unavailable"]), classes="empty-note")
+            yield Static(str(props["unavailable"]), markup=False, classes="empty-note")
             return
         fixed = props.get("fixed", {})
         wanted = props.get("fields") or [a.name for a in command.args if a.name not in fixed]
@@ -577,7 +579,7 @@ class ActionForm(SlotComponent):
                 yield Input(placeholder=placeholders.get(spec.name, self.ctx.field_label(spec.name, self.slot)), id=field_id)
         yield Button(props.get("submit", "Run"), id=f"submit-{self._dom_key()}", classes="form-submit",
                      variant="error" if command.risk == "dangerous" else "primary")
-        yield Static("", classes="form-error empty-note")
+        yield Static("", markup=False, classes="form-error empty-note")
 
     def values(self) -> Dict[str, Any]:
         from textual.widgets import Select
@@ -626,7 +628,7 @@ def _report_lines(ctx: PageContext, slot: SlotSpec, value: Any, depth: int = 0) 
             else:
                 lines.append(f"{pad}{label:<22} {len(item)} item{'s' if len(item) != 1 else ''}")
         else:
-            lines.append(f"{pad}{label:<22} {_cell(ctx, item, 200)}")
+            lines.append(f"{pad}{label:<22} {_cell(ctx, item, 200).plain}")
     return lines
 
 
@@ -661,7 +663,7 @@ class ReportView(SlotComponent):
                 else:
                     yield Static(Text(str(data.get("text") or "").rstrip() or "(no output)"), classes="report-text")
             elif isinstance(data, dict) and set(data) >= {"ok", "message"}:
-                yield Static(("✓ " if data.get("ok") else "✗ ") + str(data.get("message") or ""), classes="report-text")
+                yield Static(("✓ " if data.get("ok") else "✗ ") + str(data.get("message") or ""), markup=False, classes="report-text")
             elif isinstance(data, dict):
                 yield Static(Text("\n".join(_report_lines(self.ctx, self.slot, data)) or "(empty record)"), classes="report-text")
             elif isinstance(data, list):
