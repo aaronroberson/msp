@@ -2105,6 +2105,76 @@
       ]
     },
     {
+      "group": "iterm2",
+      "module": "iterm2_audit",
+      "style": "flat",
+      "shared_args": [
+        {
+          "name": "setting",
+          "kind": "choice",
+          "positional": true,
+          "option": null,
+          "required": false,
+          "help": "setting to change",
+          "choices": [
+            "clipboard_read",
+            "clipboard_write",
+            "escape_profile_change",
+            "python_api",
+            "secure_keyboard_entry",
+            "warn_multiline_paste",
+            "warn_newline_paste"
+          ]
+        },
+        {
+          "name": "value",
+          "kind": "text",
+          "positional": true,
+          "option": null,
+          "required": false,
+          "help": "new preference (see 'status' for choices)"
+        },
+        {
+          "name": "dry_run",
+          "kind": "flag",
+          "positional": false,
+          "option": "--dry-run",
+          "required": false,
+          "help": "apply: show what would change"
+        },
+        {
+          "name": "yes",
+          "kind": "text",
+          "positional": false,
+          "option": "--yes",
+          "required": false,
+          "help": "apply: approval token"
+        }
+      ],
+      "actions": [
+        {
+          "action": "status",
+          "args": [],
+          "args_source": "unassigned"
+        },
+        {
+          "action": "set",
+          "args": [],
+          "args_source": "unassigned"
+        },
+        {
+          "action": "reset",
+          "args": [],
+          "args_source": "unassigned"
+        },
+        {
+          "action": "apply",
+          "args": [],
+          "args_source": "unassigned"
+        }
+      ]
+    },
+    {
       "group": "shell",
       "module": "main",
       "style": "main",

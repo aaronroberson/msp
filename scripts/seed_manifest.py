@@ -53,6 +53,7 @@ GROUPS: Dict[str, str] = {
     "deps": "deps",
     "tune": "tune",
     "forensics": "forensics",
+    "iterm2": "iterm2_audit",
 }
 
 # Names of the positional that selects the action in flat-action modules.

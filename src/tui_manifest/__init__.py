@@ -464,6 +464,9 @@ def check_bindings(
 
 # Commands whose page needs a later component (plan §12, deferred list).
 PIPELINE_COMMANDS = ("reason", "remediate.plan", "report", "workflow.run")
+# Settings pages whose toggles need Phase 3 mechanisms (safe_write saves,
+# approval tokens after a TUI confirm, choice pickers in SettingsPanel).
+PHASE3_SETTINGS_COMMANDS = ("iterm2.status",)
 
 
 def deferral(command: CommandSpec) -> Optional[str]:
@@ -474,6 +477,8 @@ def deferral(command: CommandSpec) -> Optional[str]:
         return "streams output: needs LiveStream (Phase 4)"
     if command.id in PIPELINE_COMMANDS:
         return "pipeline step: needs PipelineStepper (Phase 5)"
+    if command.id in PHASE3_SETTINGS_COMMANDS:
+        return "preference toggles: need safe_write, TUI approval tokens and choice pickers (Phase 3)"
     return None
 
 
