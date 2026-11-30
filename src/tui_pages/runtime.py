@@ -17,6 +17,7 @@ import json
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -88,15 +89,53 @@ def run_replay(run_id: str, command: CommandSpec, args: Optional[Dict[str, Any]]
     return RunResult(run_id, command, dumped["data"], dumped.get("errors", []), source="replay", argv=argv, returncode=0)
 
 
+_RUNNING: "set[subprocess.Popen]" = set()
+_RUNNING_LOCK = threading.Lock()
+
+
+def terminate_all() -> int:
+    """Stop every CLI process pages started (the app is closing). Returns how many."""
+    with _RUNNING_LOCK:
+        procs = list(_RUNNING)
+    for proc in procs:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    deadline = time.monotonic() + 2
+    for proc in procs:
+        try:
+            proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    return len(procs)
+
+
 def run_live(run_id: str, command: CommandSpec, args: Optional[Dict[str, Any]] = None, *, timeout: int = 300) -> RunResult:
-    """Run the CLI once and validate its output against the command's contract."""
+    """Run the CLI once and validate its output against the command's contract.
+
+    The child is tracked so ``terminate_all`` can stop it when the app quits;
+    otherwise a slow scan keeps the process alive after the TUI has closed."""
     tokens = build_argv(command, args or {})
     argv = [sys.executable, str(REPO / "src" / "main.py"), "--json", *tokens]
     started = time.monotonic()
+    child = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                             text=True, cwd=REPO)
+    with _RUNNING_LOCK:
+        _RUNNING.add(child)
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, cwd=REPO)
+        stdout, stderr = child.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        child.kill()
+        child.communicate()
         return RunResult(run_id, command, failure=f"timed out after {timeout}s", argv=tokens, elapsed=time.monotonic() - started)
+    finally:
+        with _RUNNING_LOCK:
+            _RUNNING.discard(child)
+    proc = subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+    if child.returncode < 0:  # stopped by terminate_all (or a signal)
+        return RunResult(run_id, command, failure="stopped", argv=tokens, returncode=child.returncode,
+                         elapsed=time.monotonic() - started)
     elapsed = time.monotonic() - started
     raw = _first_json(proc.stdout)
     if raw is None and command.encoding in {"text", "lines", "exit"}:

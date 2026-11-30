@@ -47,7 +47,7 @@ from rich.text import Text
 from src.tui_manifest import CommandSpec, load_commands, load_labels, load_pages, load_templates
 from src.tui_pages.page import PAGE_CSS, PageView, RunFinished, RunStarted
 from src.tui_pages.components import OpenPage
-from src.tui_pages.runtime import Executor, build_argv, executor_for
+from src.tui_pages.runtime import Executor, build_argv, executor_for, terminate_all
 from src.tui_pages.fallback import fallback_pages
 from src.tui_pages.shell import PAGE_ALIASES, SIDEBAR_CSS, Sidebar, nav_entries, nav_key
 
@@ -252,7 +252,7 @@ class RunnerPane(Vertical):
 
     def add_history(self, command: str, result: str, elapsed: float) -> None:
         table = self.query_one(DataTable)
-        table.add_row(command, result, f"{elapsed:.1f}s")
+        table.add_row(Text(command), Text(result), f"{elapsed:.1f}s")  # typed commands may contain [/...]
 
 
 class PaletteScreen(ModalScreen):
@@ -332,37 +332,6 @@ class PaletteScreen(ModalScreen):
 # --------------------------------------------------------------------------
 # Modal screens
 # --------------------------------------------------------------------------
-
-class WorkflowsScreen(ModalScreen):
-    """Show workflow execution state and gate status."""
-
-    BINDINGS = [("q", "dismiss_screen", "Close"), ("escape", "dismiss_screen", "Close")]
-
-    def __init__(self, run_result: Optional[dict] = None) -> None:
-        super().__init__()
-        self._run_result = run_result or {"run_id": "", "status": "idle", "completed_steps": []}
-
-    def compose(self) -> ComposeResult:
-        yield VerticalScroll(
-            Static("Workflow Execution State", id="screen-title", markup=False),
-            Static(f"Run ID: {self._run_result.get('run_id', '')}", id="run-id"),
-            Static(f"Status: {self._run_result.get('status', 'idle')}", id="workflow-status"),
-            Static(
-                f"Completed steps: {', '.join(self._run_result.get('completed_steps', [])) or 'none'}",
-                id="completed-steps",
-            ),
-            Static(
-                "Use 'msp workflow run <name> --dry-run' to plan, or run for execution.\nGate enforces approval for dangerous/risk-increasing steps.",
-                id="gate-note",
-                markup=False,
-            ),
-            Button("Close", id="close-workflows"),
-        )
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "close-workflows":
-            self.dismiss(None)
-
 
 class ConfirmScreen(ModalScreen):
     """y / Enter confirm; n / esc cancel."""
@@ -658,6 +627,7 @@ class MspTUI(App[None]):
     def on_unmount(self) -> None:
         if self.current_broker is not None:
             self.current_broker.kill()
+        terminate_all()  # page runs (e.g. the dashboard's background scan) must not outlive the app
 
     def switch_view_id(self, view_id: str) -> None:
         """Show a page or legacy screen by nav key (``firewall``) or page id (``security.firewall``)."""
@@ -907,7 +877,7 @@ class MspTUI(App[None]):
         self._stop_requested = False
         target_view = view_id if view_id is not None else self._current_id
         self.query_one("#stop-command", Button).disabled = False
-        self.query_one("#command-head", Label).update("$ msp " + "  ·  $ msp ".join(commands))
+        self.query_one("#command-head", Label).update(Text("$ msp " + "  ·  $ msp ".join(commands)))
         self._append_output("Starting…")
 
         def worker() -> None:
@@ -938,7 +908,7 @@ class MspTUI(App[None]):
 
     def _record_command(self, command: str, rc: int, elapsed: float) -> None:
         self.command_history.append((command, rc, elapsed))
-        self.query_one("#command-head", Label).update(f"$ msp {command}  ·  exit {rc}  ·  {elapsed:.1f}s")
+        self.query_one("#command-head", Label).update(Text(f"$ msp {command}  ·  exit {rc}  ·  {elapsed:.1f}s"))
         runner = self._panes.get("runner")
         if isinstance(runner, RunnerPane):
             runner.add_history(command, f"exit {rc}", elapsed)

@@ -271,3 +271,26 @@ def test_returning_to_a_loaded_tab_leaves_nothing_pending():
             assert not page.query("#page-notices .progress")
 
     asyncio.run(exercise())
+
+
+def test_closing_the_app_stops_running_commands(monkeypatch):
+    """Quitting during the dashboard's background scan left the process alive
+    until the scan finished: runs must be tracked and terminated on exit."""
+    import subprocess
+    import threading
+    import time
+
+    import src.tui_pages.runtime as runtime
+
+    real_popen = subprocess.Popen
+    monkeypatch.setattr(runtime.subprocess, "Popen", lambda argv, **kw: real_popen(["sleep", "30"], **kw))
+    results = []
+    worker = threading.Thread(target=lambda: results.append(runtime.run_live("scan", load_commands()["scan.quick"])))
+    started = time.monotonic()
+    worker.start()
+    while not runtime._RUNNING and time.monotonic() - started < 5:
+        time.sleep(0.05)
+    assert runtime.terminate_all() == 1
+    worker.join(5)
+    assert not worker.is_alive() and time.monotonic() - started < 5
+    assert results[0].failure == "stopped" and not runtime._RUNNING
