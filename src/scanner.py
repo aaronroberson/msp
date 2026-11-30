@@ -108,6 +108,11 @@ def collect_health_checks() -> List[Dict[str, Any]]:
     checks[tune_count:] = canonicalize_checks(
         scanner_checks, collector="scanner.permissions", args=argv, timestamp=now
     )
+
+    from src.iterm2_audit import collect_checks as collect_iterm2_checks
+    checks.extend(canonicalize_checks(
+        collect_iterm2_checks(), collector="iterm2", args=argv, timestamp=now
+    ))
     return checks
 
 

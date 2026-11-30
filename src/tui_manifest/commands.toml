@@ -1571,6 +1571,55 @@ risk = "read"
 fixture = "tune.top"
 
 
+# ---------------------------------------------------------------------- iterm2
+# Preferences (set/reset) only write ~/.msp/preferences.json; Phase 3 adds a
+# `safe_write` risk for them so the TUI can save without a confirm step.
+
+[[command]]
+id = "iterm2.status"
+group = "iterm2"
+argv = ["iterm2", "status"]
+emits = "Collection[ITerm2Setting]"
+encoding = "wrapped"
+data_key = "settings"
+risk = "read"
+
+[[command]]
+id = "iterm2.set"
+group = "iterm2"
+argv = ["iterm2", "set"]
+emits = "Result"
+encoding = "exit"
+risk = "confirm"
+args = [
+  { name = "setting", kind = "choice", required = true, choices = ["clipboard_read", "clipboard_write", "escape_profile_change", "python_api", "secure_keyboard_entry", "warn_multiline_paste", "warn_newline_paste"] },
+  { name = "value", kind = "text", required = true },
+]
+
+[[command]]
+id = "iterm2.reset"
+group = "iterm2"
+argv = ["iterm2", "reset"]
+emits = "Result"
+encoding = "exit"
+risk = "confirm"
+args = [
+  { name = "setting", kind = "choice", choices = ["clipboard_read", "clipboard_write", "escape_profile_change", "python_api", "secure_keyboard_entry", "warn_multiline_paste", "warn_newline_paste"] },
+]
+
+[[command]]
+id = "iterm2.apply"
+group = "iterm2"
+argv = ["iterm2", "apply"]
+emits = "Result"
+encoding = "exit"
+risk = "confirm"
+args = [
+  { name = "dry_run", kind = "flag", option = "--dry-run" },
+  { name = "yes", kind = "text", option = "--yes" },
+]
+
+
 # ---------------------------------------------------------------------- forensics
 
 [[command]]

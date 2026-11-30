@@ -210,6 +210,7 @@ class DependencyManager:
         ("shell", "Shell:"),
         ("system", "System:"),
         ("permissions", "Protected files:"),
+        ("terminal", "Terminal (iTerm2):"),
         ("security", "Security:"),
     ]
 
@@ -398,6 +399,44 @@ class DependencyManager:
         return all_success
 
 
+def _print_fix_group(heading: str, results: List[tuple]) -> None:
+    print(f"\n{heading}:")
+    for name, success, msg in results:
+        mark = "–" if success is None else "✓" if success else "✗"  # None: needs you, not a failure
+        print(f"  {mark} {name}: {msg}")
+
+
+def apply_doctor_fixes(dry_run: bool = False, json_output: bool = False) -> bool:
+    """Apply every `msp doctor fix` fixer: zsh, protected-file permissions, iTerm2.
+
+    Callers are responsible for approval (see main.doctor_fix_gate).
+    Returns True when no fix failed.
+    """
+    from src.iterm2_audit import fix_iterm2_issues
+    from src.scanner import fix_permission_issues
+    from src.tune import Tuner
+
+    shell_results = Tuner().fix(dry_run=dry_run, json_output=json_output)
+    ok = not any(r.get("status") == "failed" for r in shell_results)
+    groups = [
+        ("Protected-file permissions", fix_permission_issues(dry=dry_run)),
+        ("iTerm2 preferences", fix_iterm2_issues(dry=dry_run)),
+    ]
+    applied = False
+    for heading, results in groups:
+        if not results:
+            continue
+        ok = ok and all(s is not False for _, s, _ in results)
+        applied = applied or any(s for _, s, _ in results)
+        if not json_output:
+            _print_fix_group(heading, results)
+            if heading.startswith("iTerm2") and not dry_run and any(s for _, s, _ in results):
+                print("  Restart iTerm2 for these to take effect.")
+    if applied and not dry_run and not json_output:
+        print("\nRe-run 'msp scan quick' to refresh results.")
+    return ok
+
+
 def interactive_menu(manager: DependencyManager, json_output: bool = False):
     """Interactive menu for dependency manager."""
     if not cmd_interactive_menu:
@@ -414,7 +453,7 @@ def interactive_menu(manager: DependencyManager, json_output: bool = False):
             {"name": "🔍  Check a specific package", "value": "check"},
             {"name": "📦  Install a package", "value": "install"},
             {"name": "🔧  Install missing required dependencies", "value": "fix"},
-            {"name": "⚡  Doctor fix (shell/system performance auto-fixes)", "value": "doctor_fix"},
+            {"name": "⚡  Doctor fix (shell, file-permission and iTerm2 auto-fixes)", "value": "doctor_fix"},
             {"name": "🚀  Install all missing packages", "value": "install-all"},
             {"name": f"🔄  Change sort order (current: {current_sort})", "value": "sort"},
             {"name": "❌  Exit", "value": "exit"},
@@ -452,8 +491,7 @@ def interactive_menu(manager: DependencyManager, json_output: bool = False):
         elif action == "fix":
             manager.fix()
         elif action == "doctor_fix":
-            from src.tune import Tuner
-            Tuner().fix(dry_run=False, json_output=json_output)
+            apply_doctor_fixes(dry_run=False, json_output=json_output)
         elif action == "install-all":
             results = manager.install_all()
             for name, success, msg in results:

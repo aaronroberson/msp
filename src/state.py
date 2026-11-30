@@ -78,6 +78,15 @@ def settings_file() -> Path:
     return msp_home() / "settings.json"
 
 
+def preferences_file() -> Path:
+    """User-chosen desired state, namespaced per module (e.g. ``iterm2``).
+
+    Holds only values the user changed; anything absent uses the module's
+    default. `msp scan`/`msp doctor` compare the live system against it.
+    """
+    return msp_home() / "preferences.json"
+
+
 def snapshot_watch_pid_file() -> Path:
     return msp_home() / "snapshot_watch.pid"
 

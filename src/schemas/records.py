@@ -270,6 +270,22 @@ class TuneCheck(Finding):
     fixable: bool = False
 
 
+class ITerm2Setting(Record):
+    """`iterm2 status`: one setting, your preference (``state``) vs. iTerm2 (``actual``)."""
+
+    name: str
+    label: str
+    description: str = ""
+    choices: List[str] = Field(default_factory=list)
+    default: str
+    state: str
+    actual: str
+    in_sync: Optional[bool] = None
+    severity: str = "n/a"
+    remedy: Literal["none", "automatic", "manual"] = "none"
+    guidance: str = ""
+
+
 class CommandOutput(Record):
     """`tune top`: a wrapped command's raw output."""
 
