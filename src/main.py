@@ -34,6 +34,7 @@ Commands:
 
     doctor             Health: dependencies + latest scan results
     tune               (alias, merging into doctor)
+    iterm2             iTerm2 settings vs. your preferences
     presets            Manage presets
 
     tui                Interactive security assistant (Textual TUI)
@@ -74,6 +75,7 @@ COMMAND_MODULES = {
     "forensics": "forensics",
     "privacy_settings": "privacy_settings",
     "firewall": "firewall",
+    "iterm2": "iterm2_audit",
 }
 
 NO_ACTION_MODULES = {"facts", "llm", "report", "ai"}
@@ -134,12 +136,24 @@ def run_command(
 
 
 def doctor_fix_gate(raw_args, *, stream=None):
-    """Gate `doctor fix` mutations behind the approval engine.
+    """Gate `doctor fix` mutations behind the approval engine (see approval_gate)."""
+    return approval_gate(
+        raw_args,
+        control_id="doctor.fix",
+        target="doctor fix",
+        prompt="Apply shell, file-permission and iTerm2 fixes? [y/N]: ",
+        stream=stream,
+    )
+
+
+def approval_gate(raw_args, *, control_id, target, prompt, stream=None):
+    """Gate a confirm-class mutation behind the approval engine.
 
     Returns True when execution may proceed. Dry-runs are never gated. Real
-    runs are classed ``confirm``: they need a valid approval token (``--yes
-    TOKEN``) or an interactive y/N answer on a TTY. Bare ``--yes`` is treated
-    as an explicit bypass attempt and does not authorize confirm-class work.
+    runs need a valid approval token (``--yes TOKEN``) bound to
+    ``(control_id, target)`` or an interactive y/N answer on a TTY. Bare
+    ``--yes`` is treated as an explicit bypass attempt and does not authorize
+    confirm-class work.
     """
     import json
 
@@ -164,7 +178,7 @@ def doctor_fix_gate(raw_args, *, stream=None):
     gate = Gate()
     decision = None
     for token in tokens:
-        decision = gate.validate(token, "doctor.fix", "doctor fix")
+        decision = gate.validate(token, control_id, target)
         if decision.allowed:
             break
     if tokens and (decision is None or not decision.allowed):
@@ -175,7 +189,7 @@ def doctor_fix_gate(raw_args, *, stream=None):
             json.dumps(
                 {
                     "status": "requires_approval",
-                    "control_id": "doctor.fix",
+                    "control_id": control_id,
                     "reason": decision.message if decision else "Approval token rejected.",
                 },
                 indent=2,
@@ -186,21 +200,21 @@ def doctor_fix_gate(raw_args, *, stream=None):
         return False
     if decision is None or not decision.allowed:
         decision = gate.decide(
-            risk_class="confirm", control_id="doctor.fix", target="doctor fix"
+            risk_class="confirm", control_id=control_id, target=target
         )
         if decision.status == "requires_interactive" and sys.stdin.isatty():
-            answer = input("Apply shell/system performance fixes? [y/N]: ").strip().lower() == "y"
+            answer = input(prompt).strip().lower() == "y"
             decision = gate.decide(
                 risk_class="confirm",
-                control_id="doctor.fix",
-                target="doctor fix",
+                control_id=control_id,
+                target=target,
                 interactive=answer,
             )
     if decision.allowed:
         return True
     payload = {
         "status": "requires_approval",
-        "control_id": "doctor.fix",
+        "control_id": control_id,
         "reason": decision.message,
     }
     if stream is None:
@@ -265,7 +279,7 @@ Commands:
   net, startup, firewall, fswatch, traffic - Monitoring and system controls
   scan, tcc, interrogate, audit, reason, remediate, report, workflow - Security suite
   forensics - Volume & AppleDouble forensic inspection and correlation
-  ai/ask, chain, doctor, tune - AI, automation & maintenance
+  ai/ask, chain, doctor, tune, iterm2 - AI, automation & maintenance
   tui - Textual interface (msp tui --v1 opens the legacy dashboard)
 
 Examples:
@@ -312,7 +326,10 @@ Examples:
   msp chain run daily               Run daily check
 
   msp doctor                        Health: deps + latest scan results
-  msp doctor fix                    Apply shell/system performance auto-fixes
+  msp doctor fix                    Apply shell, file-permission and iTerm2 auto-fixes
+  msp iterm2                        iTerm2 settings vs. your preferences
+  msp iterm2 set clipboard_write on Change a preference (reset [SETTING] restores defaults)
+  msp iterm2 apply [--dry-run]      Make iTerm2 match your preferences
   msp scan quick                    Collect health + security results
   msp tui                           Open the Textual security console
   msp tune check                    (alias) Run all diagnostics
@@ -692,19 +709,8 @@ Examples:
             if args.args and args.args[0].lower() == "fix":
                 if not doctor_fix_gate(args.args[1:]):
                     raise SystemExit(2)
-                from src.tune import Tuner
-                from src.scanner import fix_permission_issues
-                dry_run = "--dry-run" in args.args[1:]
-                ok = Tuner().fix(dry_run=dry_run, json_output=args.json)
-                perm_results = fix_permission_issues(dry=dry_run)
-                if perm_results and not args.json:
-                    print("\nProtected-file permissions:")
-                    for name, success, msg in perm_results:
-                        print(f"  {'✓' if success else '✗'} {name}: {msg}")
-                    if any(s for _, s, _ in perm_results) and not dry_run:
-                        print("\nRe-run 'msp scan quick' to refresh results.")
-                if perm_results:
-                    ok = ok and all(s for _, s, _ in perm_results)
+                from src.deps import apply_doctor_fixes
+                apply_doctor_fixes(dry_run="--dry-run" in args.args[1:], json_output=args.json)
                 return
             dm = DependencyManager()
             dm.doctor(verbose=args.verbose, json_output=args.json)
