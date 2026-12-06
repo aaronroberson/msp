@@ -464,6 +464,86 @@ def test_private_command_output_is_hidden_from_execution_logs(monkeypatch):
     assert secret_payload in str(captured)
 
 
+def test_remediation_review_applies_only_selected_plan_action(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    from src.remediate import RemediationAction, RemediationPlan
+    import src.tui_v2 as tui_v2
+    from src.tui_v2 import ConfirmScreen, RemediationReviewScreen
+    from src.tui_pages.runtime import run_replay
+    from textual.widgets import Input
+
+    monkeypatch.setenv("MSP_HOME", str(tmp_path / "msp-home"))
+    plan = RemediationPlan(actions=[
+        RemediationAction(
+            id="reviewed_echo",
+            finding_id="FW-001",
+            title="Reviewed harmless action",
+            description="Test-only no-op output.",
+            safety="medium",
+            command=["echo", "selected"],
+        ),
+        RemediationAction(
+            id="unselected_echo",
+            finding_id="SEC-003",
+            title="Unselected harmless action",
+            description="Test-only no-op output.",
+            safety="medium",
+            command=["echo", "unselected"],
+        ),
+    ])
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(plan.to_json(), encoding="utf-8")
+    bundles = []
+
+    class RecordingBroker(tui_v2.CommandBroker):
+        def run(self):
+            if "--approval-bundle-stdin" in self.line and self.stdin_data:
+                bundles.append(json.loads(self.stdin_data.decode("utf-8")))
+            yield from super().run()
+
+    monkeypatch.setattr(tui_v2, "CommandBroker", RecordingBroker)
+
+    async def exercise():
+        app = MspTUI(executor=run_replay)
+        logs = []
+        append_output = app._append_output
+        app._append_output = lambda message: (logs.append(str(message)), append_output(message))
+        async with app.run_test(size=(160, 45)) as pilot:
+            await pilot.pause(0.2)
+            app.switch_view_id("repair.remediate")
+            await pilot.pause(0.2)
+            app.query_one("#form-workspace-main-1-path", Input).value = str(plan_path)
+            await pilot.click("#submit-workspace-main-1")
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.2)
+            assert isinstance(app.screen, RemediationReviewScreen)
+            await pilot.click("#remediation-action-0")
+            await pilot.click("#continue-remediation")
+            assert isinstance(app.screen, ConfirmScreen)
+            apply_log_start = len(logs)
+            await pilot.press("y")
+            for _ in range(6):
+                await app.workers.wait_for_complete()
+                await pilot.pause(0.1)
+            assert not app._command_busy
+            commands = [item[0] for item in app.command_history]
+            assert any("--approval-bundle-stdin" in command for command in commands)
+            apply_command = next(command for command in commands if "--approval-bundle-stdin" in command)
+            # The plan sent to apply contains the original snapshot and explicit selection.
+            # The execution output is visible; approval credentials are absent from command history.
+            assert "selected_action_ids" not in apply_command
+            assert all("token" not in command for command in commands)
+            assert len(bundles) == 1
+            assert bundles[0]["selected_action_ids"] == ["reviewed_echo"]
+            assert set(bundles[0]["approvals"]) == {"reviewed_echo"}
+            apply_logs = "\n".join(logs[apply_log_start:])
+            assert "reviewed_echo" in apply_logs
+            assert "unselected_echo" not in apply_logs
+
+    asyncio.run(exercise())
+
+
 def test_palette_lists_sidebar_screens_and_opens_the_firewall_add_form():
     from textual.widgets import Input
 

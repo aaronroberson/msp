@@ -788,6 +788,11 @@ def build_parser() -> argparse.ArgumentParser:
     apply_parser.add_argument("plan_json", help="Path to remediation plan JSON.")
     apply_parser.add_argument("--apply", action="store_true", help="Actually execute commands.")
     apply_parser.add_argument(
+        "--plan-stdin",
+        action="store_true",
+        help="Read a dry-run plan from stdin. Use plan path '-'.",
+    )
+    apply_parser.add_argument(
         "--approval-bundle-stdin",
         action="store_true",
         help="Read {plan, approvals:{action_id:token}} from stdin. Use plan path '-'.",
@@ -965,9 +970,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ):
                 raise ValueError("Approval bundle approvals must map action ids to tokens.")
             plan = RemediationPlan.from_dict(bundle["plan"])
+            selected_ids = bundle.get("selected_action_ids")
+            if selected_ids is not None:
+                if (
+                    not isinstance(selected_ids, list)
+                    or any(not isinstance(action_id, str) for action_id in selected_ids)
+                    or len(selected_ids) != len(set(selected_ids))
+                ):
+                    raise ValueError("selected_action_ids must be a unique list of action ids.")
+                actions_by_id = {action.id: action for action in plan.actions}
+                if any(action_id not in actions_by_id for action_id in selected_ids):
+                    raise ValueError("selected_action_ids must belong to the supplied plan.")
+                plan = RemediationPlan(
+                    actions=[actions_by_id[action_id] for action_id in selected_ids],
+                    source=plan.source,
+                    created_at=plan.created_at,
+                    schema_version=plan.schema_version,
+                    skipped_findings=plan.skipped_findings,
+                    metadata=plan.metadata,
+                )
             approval_tokens = dict(approvals)
         else:
-            if args.plan_json == "-":
+            if args.plan_stdin and (args.apply or args.plan_json != "-"):
+                raise ValueError("--plan-stdin requires a dry run and plan path '-'.")
+            if args.plan_json == "-" and not args.plan_stdin:
                 raise ValueError("Plan path '-' requires --approval-bundle-stdin for apply.")
             plan = RemediationPlan.from_dict(_read_json_file(args.plan_json))
             approval_tokens = []

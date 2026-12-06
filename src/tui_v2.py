@@ -46,7 +46,7 @@ from rich.text import Text
 
 from src.tui_manifest import CommandSpec, load_commands, load_labels, load_pages, load_templates
 from src.tui_pages.page import PAGE_CSS, PageView, RunFinished, RunStarted
-from src.tui_pages.components import OpenPage, SecureActionRequested
+from src.tui_pages.components import OpenPage, RemediationReviewRequested, SecureActionRequested
 from src.tui_pages.runtime import Executor, build_argv, executor_for, terminate_all
 from src.tui_pages.fallback import fallback_pages
 from src.tui_pages.shell import PAGE_ALIASES, SIDEBAR_CSS, Sidebar, nav_entries, nav_key
@@ -411,6 +411,68 @@ class ConfirmScreen(ModalScreen):
 
     def action_cancel(self) -> None:
         self.dismiss(False)
+
+
+class RemediationReviewScreen(ModalScreen):
+    """Show actions from a real CLI plan and return explicitly selected ids."""
+
+    BINDINGS = [
+        ("escape", "cancel", "Close"),
+        ("enter", "apply_selected", "Continue"),
+    ]
+
+    def __init__(self, actions: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.actions = actions
+        self._checkboxes: list[tuple[int, str]] = []
+
+    def compose(self) -> ComposeResult:
+        self._checkboxes = []
+        with Vertical(id="remediation-review"):
+            yield Label("Review proposed actions", classes="screen-title")
+            yield Static("Select only the changes you want to apply.", markup=False)
+            with VerticalScroll(id="remediation-actions"):
+                from textual.widgets import Checkbox
+
+                for index, action in enumerate(self.actions):
+                    action_id = str(action.get("id", ""))
+                    if not action_id:
+                        continue
+                    title = str(action.get("title") or action_id)
+                    safety = str(action.get("safety") or "unknown").upper()
+                    command = action.get("command")
+                    if command:
+                        command_text = shlex.join(str(part) for part in command)
+                        label = f"{title} · {safety}\n{command_text}"
+                        yield Checkbox(Text(label), id=f"remediation-action-{index}", value=False)
+                        self._checkboxes.append((index, action_id))
+                    else:
+                        yield Static(f"{title} · {safety}\nManual guidance: {action.get('guidance') or 'Review manually.'}",
+                                     markup=False, classes="empty-note")
+            with Horizontal(id="remediation-review-actions"):
+                yield Button("Cancel", id="cancel-remediation")
+                yield Button("Continue", id="continue-remediation", variant="primary")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "cancel-remediation":
+            event.stop()
+            self.dismiss([])
+        elif event.button.id == "continue-remediation":
+            event.stop()
+            self.action_apply_selected()
+
+    def action_apply_selected(self) -> None:
+        from textual.widgets import Checkbox
+
+        selected: list[str] = []
+        for index, action_id in self._checkboxes:
+            checkbox = self.query_one(f"#remediation-action-{index}", Checkbox)
+            if checkbox.value:
+                selected.append(action_id)
+        self.dismiss(selected)
+
+    def action_cancel(self) -> None:
+        self.dismiss([])
 
 
 class ConfigScreen(ModalScreen):
@@ -806,6 +868,174 @@ class MspTUI(App[None]):
         if message.save_keychain and secret:
             detail += " The key will be stored in macOS Keychain."
         self.push_screen(ConfirmScreen(line, detail), decided)
+
+    def on_remediation_review_requested(self, message: RemediationReviewRequested) -> None:
+        message.stop()
+        page = self._panes.get(self._current_id)
+        if not isinstance(page, PageView):
+            self._append_output("Open Repair → Remediation to review a plan.")
+            return
+        command = page.ctx.command_for(message.run_id)
+        if command is None or command.id != "remediate.apply":
+            self._append_output("This remediation review action is unavailable.")
+            return
+
+        plan_path = Path(message.plan_path).expanduser()
+        try:
+            if plan_path.stat().st_size > 5 * 1024 * 1024:
+                raise ValueError("Plan files must be 5 MB or smaller.")
+            plan_text = plan_path.read_text(encoding="utf-8")
+            plan_payload = json.loads(plan_text)
+            if not isinstance(plan_payload, dict):
+                raise ValueError("Plan JSON must contain an object.")
+            from src.remediate import RemediationPlan
+
+            plan = RemediationPlan.from_dict(plan_payload)
+            if not plan.actions:
+                raise ValueError("This plan has no actions to review.")
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            self._append_output(f"Cannot read remediation plan: {exc}")
+            return
+
+        preview_command = "remediate apply - --plan-stdin --allow-high-risk --json"
+
+        def previewed(results: dict[str, tuple[int, list[str]]]) -> None:
+            code, lines = results.get(preview_command, (1, []))
+            payload = _extract_json(lines)
+            if code != 0 or not isinstance(payload, dict):
+                self._append_output("Plan preview failed; see Execution Logs for details.")
+                return
+            preview_rows = payload.get("results")
+            if not isinstance(preview_rows, list):
+                self._append_output("The CLI returned an invalid remediation preview.")
+                return
+            statuses = {
+                str(row.get("action_id")): row.get("status")
+                for row in preview_rows
+                if isinstance(row, dict)
+            }
+            actions = [
+                action.to_dict()
+                for action in plan.actions
+                if statuses.get(action.id) in {"dry_run", "guidance"}
+            ]
+            if not actions:
+                self._append_output("No executable actions are available in this plan preview.")
+                return
+            self.push_screen(
+                RemediationReviewScreen(actions),
+                lambda selected: self._confirm_remediation_apply(
+                    plan_payload, plan_text, actions, selected or []
+                ),
+            )
+
+        self.execute_commands(
+            [preview_command],
+            update_view=False,
+            stdin_data=plan_text.encode("utf-8"),
+            on_complete=previewed,
+        )
+
+    def _confirm_remediation_apply(
+        self,
+        plan_payload: dict[str, Any],
+        plan_text: str,
+        actions: list[dict[str, Any]],
+        selected_ids: list[str],
+    ) -> None:
+        selected = [action for action in actions if action.get("id") in set(selected_ids)]
+        if not selected:
+            return
+        command = (
+            "remediate apply - --approval-bundle-stdin --apply "
+            "--allow-high-risk --max-safety destructive --json"
+        )
+        names = ", ".join(str(action.get("title") or action["id"]) for action in selected)
+        detail = f"Apply {len(selected)} selected change(s): {names}. macOS may ask for an administrator password."
+        if any(action.get("requires_sudo") for action in selected):
+            detail += " Administrator authorization may be required."
+        dangerous = any(action.get("safety") in {"high", "destructive"} for action in selected)
+
+        def decided(confirmed: Optional[bool]) -> None:
+            if confirmed:
+                self._approve_and_apply_remediations(plan_payload, plan_text, selected, command)
+
+        self.push_screen(ConfirmScreen(command, detail, dangerous=dangerous), decided)
+
+    def _approve_and_apply_remediations(
+        self,
+        plan_payload: dict[str, Any],
+        plan_text: str,
+        actions: list[dict[str, Any]],
+        apply_command: str,
+    ) -> None:
+        protected_actions = [
+            action for action in actions
+            if action.get("safety") in {"medium", "high", "destructive"}
+        ]
+        approvals: dict[str, str] = {}
+        plan_actions = {
+            str(action.get("id")): action
+            for action in plan_payload.get("actions", [])
+            if isinstance(action, dict)
+        }
+
+        def apply_selected() -> None:
+            bundle = json.dumps(
+                {
+                    "plan": plan_payload,
+                    "selected_action_ids": [str(action["id"]) for action in actions],
+                    "approvals": approvals,
+                },
+                sort_keys=True,
+            )
+
+            def applied(_results: dict[str, tuple[int, list[str]]]) -> None:
+                approvals.clear()
+
+            self.execute_commands(
+                [apply_command],
+                update_view=False,
+                stdin_data=bundle.encode("utf-8"),
+                on_complete=applied,
+            )
+
+        def approve_at(index: int) -> None:
+            if index >= len(protected_actions):
+                apply_selected()
+                return
+            action = protected_actions[index]
+            action_id = str(action["id"])
+            approve_command = f"remediate approve - --plan-stdin --action {shlex.quote(action_id)}"
+
+            def approved(results: dict[str, tuple[int, list[str]]]) -> None:
+                code, lines = results.get(approve_command, (1, []))
+                payload = _extract_json(lines)
+                source_action = plan_actions.get(action_id, {})
+                expected_target = " ".join(str(part) for part in source_action.get("command") or [])
+                if (
+                    code != 0
+                    or not isinstance(payload, dict)
+                    or payload.get("action_id") != action_id
+                    or payload.get("control_id") != source_action.get("finding_id")
+                    or payload.get("target") != expected_target
+                    or not isinstance(payload.get("token"), str)
+                ):
+                    approvals.clear()
+                    self._append_output(f"Approval failed for {action_id}; no actions were applied.")
+                    return
+                approvals[action_id] = payload["token"]
+                approve_at(index + 1)
+
+            self.execute_commands(
+                [approve_command],
+                update_view=False,
+                private_output=True,
+                stdin_data=plan_text.encode("utf-8"),
+                on_complete=approved,
+            )
+
+        approve_at(0)
 
     def on_run_started(self, message: RunStarted) -> None:
         self._append_output(f"$ {message.line}")

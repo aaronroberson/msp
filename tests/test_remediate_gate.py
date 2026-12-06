@@ -212,6 +212,25 @@ class RemediateCliGateTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(all(token not in captured.getvalue() for token in approvals.values()))
 
+    def test_cli_apply_bundle_limits_execution_to_selected_action_ids(self):
+        actions = [
+            _action("fw_enable", "FW-001", "medium", ["echo", "selected"]),
+            _action("security_lock", "SEC-003", "medium", ["echo", "unselected"]),
+        ]
+        plan = _plan(actions)
+        gate = Gate()
+        token = gate.approve("FW-001", "echo selected")["token"]
+        bundle = json.dumps({
+            "plan": plan.to_dict(),
+            "selected_action_ids": ["fw_enable"],
+            "approvals": {"fw_enable": token},
+        })
+        with mock.patch("sys.stdin", io.StringIO(bundle)), mock.patch("sys.stdout", io.StringIO()):
+            code = remediate_main(
+                ["apply", "-", "--apply", "--approval-bundle-stdin", "--json"]
+            )
+        self.assertEqual(code, 0)
+
     def test_cli_approve_accepts_plan_from_stdin(self):
         plan = _plan([_action("fw_enable", "FW-001", "medium", ["echo", "confirm"])])
         captured = io.StringIO()
@@ -219,6 +238,14 @@ class RemediateCliGateTests(unittest.TestCase):
             code = remediate_main(["approve", "-", "--plan-stdin", "--action", "fw_enable"])
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(captured.getvalue())["action_id"], "fw_enable")
+
+    def test_cli_dry_run_accepts_plan_from_stdin(self):
+        plan = _plan([_action("fw_enable", "FW-001", "medium", ["echo", "confirm"])])
+        captured = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(plan.to_json())), mock.patch("sys.stdout", captured):
+            code = remediate_main(["apply", "-", "--plan-stdin", "--json"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(captured.getvalue())["results"][0]["status"], "dry_run")
 
     def test_cli_apply_high_risk_without_token_exits_2(self):
         path = self._write_plan(

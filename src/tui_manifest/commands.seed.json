@@ -1253,6 +1253,14 @@
               "help": "Actually execute commands."
             },
             {
+              "name": "plan_stdin",
+              "kind": "flag",
+              "positional": false,
+              "option": "--plan-stdin",
+              "required": false,
+              "help": "Read a dry-run plan from stdin. Use plan path '-'."
+            },
+            {
               "name": "approval_bundle_stdin",
               "kind": "flag",
               "positional": false,

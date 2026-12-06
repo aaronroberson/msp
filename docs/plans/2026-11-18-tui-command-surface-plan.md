@@ -466,11 +466,11 @@ Source: the iTerm2 audit (`docs/audits/2026-11-29-iterm2-security-audit.md`). Th
 
 **Phase 3 continuation (2026-12-06):** askpass is implemented for TUI administrator actions, including existing firewall, process-termination, and startup elevation paths. Contextual controls were added for chain operations, dependency repair, evidence cleanup, and shell repair; coverage is now 112/139 curated. Administrator badges and distinct destructive confirmations are in place. AI provider configuration now has a masked form and sends keys to the local CLI via stdin for Keychain storage. See the linked audit for verification and remaining work.
 
-The following commands remain fallback-only for specific reasons: `tcc.restore` is unsupported by the CLI; remediation now has a stdin-only, action-keyed approval bundle so the TUI can preserve the reviewed plan snapshot without putting tokens in argv, but its review and apply screen is still pending; `startup.enable` duplicates the curated current-user LaunchAgent enable control; and `config.set` is already exposed in the global configuration modal. The AI configure command has a curated secure provider form.
+The following commands remain fallback-only for specific reasons: `tcc.restore` is unsupported by the CLI; `remediate.approve` remains fallback-only because its token output is intentionally private, while `remediate.apply` now has a curated review screen with action-scoped approvals and selected-action filtering; `remediate.plan` remains part of the deferred pipeline; `startup.enable` duplicates the curated current-user LaunchAgent enable control; and `config.set` is already exposed in the global configuration modal. The AI configure command has a curated secure provider form.
 
 ## Status and handoffs
 
-- Audit/status log: `docs/audits/2026-11-08-tui-v2.md` (append dated sections there). Latest: private execution output for secure flows (2026-12-06); remediation review/apply controls and interactive authorization/mutation verification remain open.
+- Audit/status log: `docs/audits/2026-11-08-tui-v2.md` (append dated sections there). Latest: remediation review/apply screen (2026-12-06); interactive authorization and host mutation verification remain open.
 - Phase 0 taxonomy validation: `docs/audits/2026-11-18-envelope-taxonomy-validation.md`.
 - Generated coverage: `src/tui_manifest/COVERAGE.md` (`scripts/coverage_report.py`).
 - iTerm2 preferences and the §13 deferrals: `docs/audits/2026-11-29-iterm2-security-audit.md`.

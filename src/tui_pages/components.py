@@ -115,6 +115,14 @@ class SecureActionRequested(Message):
         self.save_keychain = save_keychain
 
 
+class RemediationReviewRequested(Message):
+    """Open the reviewed-plan workflow for a user-selected plan file."""
+
+    def __init__(self, run_id: str, plan_path: str) -> None:
+        super().__init__()
+        self.run_id, self.plan_path = run_id, plan_path
+
+
 class RowSelected(Message):
     def __init__(self, slot_key: str, row: Dict[str, Any]) -> None:
         super().__init__()
@@ -737,6 +745,47 @@ class AIConfigureForm(SlotComponent):
         self.post_message(SecureActionRequested(self.run_id, args, secret, save_keychain=bool(save_keychain)))
 
 
+class RemediationReviewForm(SlotComponent):
+    """Choose a saved plan for a CLI-backed review and explicit apply flow."""
+
+    def __init__(self, slot: SlotSpec, ctx: PageContext, **kw: Any) -> None:
+        super().__init__(slot, ctx, **kw)
+        self.loaded = True
+        self.run_id = slot.actions[0] if slot.actions else ""
+
+    def compose(self) -> ComposeResult:
+        command = self.ctx.command_for(self.run_id)
+        yield Label(self.title or "REMEDIATION PLAN", markup=False, classes="eyebrow")
+        if command is None or command.id != "remediate.apply":
+            yield Static("Remediation review is unavailable.", markup=False, classes="empty-note")
+            return
+        yield Static(
+            "Review the actions from a saved plan. Nothing runs until you select actions and confirm.",
+            markup=False,
+            classes="empty-note",
+        )
+        yield Input(placeholder="Path to remediation plan JSON", id=f"form-{self._dom_key()}-path")
+        yield Button(
+            self.slot.props.get("submit", "Review plan"),
+            id=f"submit-{self._dom_key()}",
+            classes="form-submit",
+            variant="primary",
+        )
+        yield Static("", markup=False, classes="form-error empty-note")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id != f"submit-{self._dom_key()}":
+            return
+        event.stop()
+        path = self.query_one(f"#form-{self._dom_key()}-path", Input).value.strip()
+        error = self.query_one(".form-error", Static)
+        if not path:
+            error.update("Choose a plan file.")
+            return
+        error.update("")
+        self.post_message(RemediationReviewRequested(self.run_id, path))
+
+
 def _report_lines(ctx: PageContext, slot: SlotSpec, value: Any, depth: int = 0) -> List[str]:
     """Readable key/value lines for a record: nested records indent, lists summarise."""
     lines: List[str] = []
@@ -799,5 +848,6 @@ class ReportView(SlotComponent):
 COMPONENTS = {
     cls.__name__: cls
     for cls in (NoticeBanner, StatusStrip, KPICell, SeverityChips, SettingsPanel, RecordTable,
-                FindingList, DefinitionCatalog, RecordInspector, ActionForm, AIConfigureForm, ReportView)
+                FindingList, DefinitionCatalog, RecordInspector, ActionForm, AIConfigureForm,
+                RemediationReviewForm, ReportView)
 }

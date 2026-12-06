@@ -54,3 +54,6 @@ accepts = []
 
 [component.AIConfigureForm]
 accepts = []
+
+[component.RemediationReviewForm]
+accepts = []
