@@ -37,7 +37,7 @@ REPO = HERE.parents[1]
 FIXTURES = REPO / "tests" / "fixtures" / "cli"
 SAMPLES = FIXTURES / "samples"
 
-Risk = Literal["read", "confirm", "dangerous"]
+Risk = Literal["read", "safe_write", "confirm", "dangerous"]
 Region = Literal["header", "notice", "strip", "workspace.main", "workspace.aside", "dock"]
 REGION_ORDER: Tuple[str, ...] = ("header", "notice", "strip", "workspace.main", "workspace.aside", "dock")
 
@@ -79,6 +79,8 @@ class CommandSpec(_Strict):
     active_network: bool = False
     llm: bool = False
     interactive: bool = False
+    control_id: Optional[str] = None
+    target: Optional[str] = None
     fixture: Optional[str] = None
     notes: str = ""
     args: List[ArgSpec] = Field(default_factory=list)
@@ -88,8 +90,10 @@ class CommandSpec(_Strict):
         resolve(self.emits)  # raises KeyError on a bad reference
         if self.encoding == "wrapped" and not self.data_key:
             raise ValueError(f"{self.id}: wrapped encoding needs data_key")
-        if self.risk != "read" and self.emits != "Result" and not self.emits.startswith(("Run", "Item")):
+        if self.risk not in {"read", "safe_write"} and self.emits != "Result" and not self.emits.startswith(("Run", "Item")):
             raise ValueError(f"{self.id}: mutating commands emit Result (or a Run/Item record)")
+        if (self.control_id is None) != (self.target is None):
+            raise ValueError(f"{self.id}: control_id and target must be set together")
         keys = [arg.key for arg in self.args]
         if len(keys) != len(set(keys)):
             raise ValueError(f"{self.id}: duplicate argument {sorted(k for k in keys if keys.count(k) > 1)}")
@@ -464,11 +468,6 @@ def check_bindings(
 
 # Commands whose page needs a later component (plan §12, deferred list).
 PIPELINE_COMMANDS = ("reason", "remediate.plan", "report", "workflow.run")
-# Settings pages whose toggles need Phase 3 mechanisms (safe_write saves,
-# approval tokens after a TUI confirm, choice pickers in SettingsPanel).
-PHASE3_SETTINGS_COMMANDS = ("iterm2.status",)
-
-
 def deferral(command: CommandSpec) -> Optional[str]:
     """Why a read command has no curated page yet, or None if nothing blocks one."""
     if "Unverified" in command.emits:
@@ -477,8 +476,6 @@ def deferral(command: CommandSpec) -> Optional[str]:
         return "streams output: needs LiveStream (Phase 4)"
     if command.id in PIPELINE_COMMANDS:
         return "pipeline step: needs PipelineStepper (Phase 5)"
-    if command.id in PHASE3_SETTINGS_COMMANDS:
-        return "preference toggles: need safe_write, TUI approval tokens and choice pickers (Phase 3)"
     return None
 
 

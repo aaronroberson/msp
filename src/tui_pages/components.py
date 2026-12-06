@@ -279,17 +279,28 @@ class SettingsPanel(SlotComponent):
     declared choices, so the UI never offers what the CLI would reject.
     """
 
-    def _items(self) -> List[Tuple[str, Optional[bool], str]]:
+    def __init__(self, slot: SlotSpec, ctx: PageContext, **kw: Any) -> None:
+        super().__init__(slot, ctx, **kw)
+        self._choice_state: Dict[str, Tuple[str, str]] = {}
+        self._choices_ready = False
+
+    def on_mount(self) -> None:
+        self.call_after_refresh(setattr, self, "_choices_ready", True)
+
+    def _items(self) -> List[Tuple[str, Any, str, str]]:
         props = self.slot.props
         if isinstance(self.data, dict):
-            return [(k, v if isinstance(v, bool) else None, "") for k, v in self.data.items()]
+            return [(k, v if isinstance(v, bool) else None, "", self.ctx.field_label(k, self.slot)) for k, v in self.data.items()]
         key, state, on_value = props.get("key", "name"), props.get("state", "state"), props.get("on_value", "enabled")
         detail = props.get("detail")
+        label = props.get("label", key)
         rows = []
         for row in self.data or []:
             raw = row.get(state)
-            value = raw if isinstance(raw, bool) else None if raw in (None, "unknown") else raw == on_value
-            rows.append((str(row.get(key)), value, str(row.get(detail, "")) if detail else ""))
+            value = raw if (self.slot.props.get("choices") or self.slot.props.get("choices_field")) else (
+                raw if isinstance(raw, bool) else None if raw in (None, "unknown") else raw == on_value
+            )
+            rows.append((str(row.get(key)), value, str(row.get(detail, "")) if detail else "", str(row.get(label, row.get(key, "")))))
         return rows
 
     def _action(self, key: str, value: bool) -> Tuple[Optional[str], Dict[str, Any], bool]:
@@ -300,17 +311,35 @@ class SettingsPanel(SlotComponent):
         return spec["run"], args, choice_allows(self.ctx.command_for(spec["run"]), args)
 
     def compose(self) -> ComposeResult:
+        from textual.widgets import Select
+
         yield from self.heading()
         placeholder = self.placeholder()
         if placeholder:
             yield placeholder
             return
-        for index, (key, value, detail) in enumerate(self._items()):
+        for index, (key, value, detail, label) in enumerate(self._items()):
             with Horizontal(classes="toggle-row"):
                 with Vertical(classes="toggle-text"):
-                    yield Label(self.ctx.field_label(key, self.slot) if isinstance(self.data, dict) else key, markup=False, classes="toggle-label")
+                    yield Label(label, markup=False, classes="toggle-label")
                     if detail:
                         yield Label(detail, markup=False, classes="toggle-detail")
+                row_data = next((row for row in self.data if isinstance(row, dict) and str(row.get(self.slot.props.get("key", "name"))) == key), {}) if isinstance(self.data, list) else {}
+                choice_values = self.slot.props.get("choices") or row_data.get(self.slot.props.get("choices_field", ""), [])
+                if choice_values:
+                    current = str(value) if value is not None else ""
+                    spec = self.slot.props.get("choice_on") or self.slot.props.get("on")
+                    run_id = spec.get("run") if isinstance(spec, dict) else None
+                    args = fill_args(spec.get("args", {}), {"key": key, "state": current}) if isinstance(spec, dict) else {}
+                    allowed = bool(run_id and choice_allows(self.ctx.command_for(run_id), args))
+                    # Rich Text keeps data labels literal; Select's internal
+                    # selected-value widget otherwise parses them as markup.
+                    options = [(Text(str(item)), str(item)) for item in choice_values]
+                    choice_id = f"choice-{self._dom_key()}-{index}"
+                    self._choice_state[choice_id] = (key, current)
+                    yield Select(options, value=current if current in choice_values else Select.BLANK,
+                                 name=key, id=choice_id, disabled=not allowed)
+                    continue
                 if value is None:
                     yield Label("Unknown", markup=False, classes="state-unknown toggle-unknown")
                     continue
@@ -323,6 +352,25 @@ class SettingsPanel(SlotComponent):
         run_id, args, allowed = self._action(event.switch.name or "", event.value)
         if run_id and allowed:
             self.post_message(ActionRequested(run_id, args))
+
+    def on_select_changed(self, event: Any) -> None:
+        from textual.widgets import Select
+
+        if not isinstance(event, Select.Changed) or not (event.select.id or "").startswith(f"choice-{self._dom_key()}-"):
+            return
+        event.stop()
+        if not self._choices_ready:
+            return
+        key, current = self._choice_state.get(event.select.id or "", (event.select.name or "", ""))
+        if str(event.value) == current:
+            return  # Initial values reported during mount must not save preferences.
+        self._choice_state[event.select.id or ""] = (key, str(event.value))
+        spec = self.slot.props.get("choice_on") or self.slot.props.get("on")
+        if not isinstance(spec, dict) or event.value == Select.BLANK:
+            return
+        args = fill_args(spec.get("args", {}), {"key": key, "state": str(event.value)})
+        if choice_allows(self.ctx.command_for(spec["run"]), args):
+            self.post_message(ActionRequested(spec["run"], args))
 
 
 def _sort_rows(rows: List[Dict[str, Any]], keys: List[str]) -> List[Dict[str, Any]]:
@@ -513,6 +561,9 @@ class RecordInspector(SlotComponent):
         buttons = self._buttons()
         if buttons:
             hide_when = self.slot.props.get("hide_when", {})
+            if any(self.ctx.command_for(run_id) and self.ctx.command_for(run_id).needs_root
+                   for run_id in self.slot.row_actions):
+                yield Label("ADMIN", markup=False, classes="access-badge")
             with Horizontal(classes="row-actions"):
                 for index, (key, label, run_id, extra, danger) in enumerate(buttons):
                     test = hide_when.get(key)
@@ -557,15 +608,21 @@ class ActionForm(SlotComponent):
 
         props = self.slot.props
         command = self.ctx.command_for(self.run_id)
-        yield Label(self.title or "ACTION", markup=False, classes="eyebrow")
         if command is None:
+            yield Label(self.title or "ACTION", markup=False, classes="eyebrow")
             yield Static("No action configured.", markup=False, classes="empty-note")
             return
+        with Horizontal(classes="action-heading"):
+            yield Label(self.title or "ACTION", markup=False, classes="eyebrow")
+            if command.needs_root:
+                yield Label("ADMIN", markup=False, classes="access-badge")
         if props.get("unavailable"):
             yield Static(str(props["unavailable"]), markup=False, classes="empty-note")
             return
         fixed = props.get("fixed", {})
         wanted = props.get("fields") or [a.name for a in command.args if a.name not in fixed]
+        if command.control_id:
+            wanted = [name for name in wanted if name != "yes"]  # approval tokens are minted after confirmation
         placeholders = props.get("placeholders", {})
         for spec in command.args:
             if spec.name not in wanted:

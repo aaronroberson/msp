@@ -96,6 +96,19 @@ def _requires_confirmation(tokens: list[str]) -> bool:
         return bool(args and args[0] in {"reset", "revoke"})
     return False
 
+
+def _command_spec_for_tokens(tokens: list[str], commands: dict[str, Any]) -> Optional[Any]:
+    """Return the most specific manifest command matching a typed CLI prefix."""
+    matches = []
+    for command in commands.values():
+        prefix = command.argv
+        if len(tokens) < len(prefix):
+            continue
+        if all(expected.startswith("{") and expected.endswith("}") or actual == expected
+               for expected, actual in zip(prefix, tokens)):
+            matches.append(command)
+    return max(matches, key=lambda command: len(command.argv), default=None)
+
 # Catalog of runnable CLI verbs offered by the runner / palette.
 RUNNABLES: list[dict[str, str]] = [
     {"verb": "scan quick --json", "title": "Run: scan quick", "desc": "Quick security scan (JSON)"},
@@ -169,21 +182,27 @@ def _extract_json(lines: Iterable[str]) -> Any:
 class CommandBroker:
     """Spawns ``python -m src.main <args…>`` and streams combined output."""
 
-    def __init__(self, line: str) -> None:
+    def __init__(self, line: str, needs_root: bool = False) -> None:
         self.line = line.strip()
+        self.needs_root = needs_root
         self.proc: Optional[subprocess.Popen] = None
 
     def argv(self) -> list[str]:
         tokens = shlex.split(self.line)
         if tokens and Path(tokens[0]).name == "msp":
             tokens.pop(0)
-        return [sys.executable, "-m", "src.main", *tokens]
+        command = [sys.executable, "-m", "src.main", *tokens]
+        if self.needs_root and os.name == "posix" and os.geteuid() != 0:
+            return ["/usr/bin/sudo", "-A", "--", *command]
+        return command
 
     def env(self) -> dict[str, str]:
         env = os.environ.copy()
         existing = env.get("PYTHONPATH", "")
         parts = [str(REPO_ROOT), *[p for p in existing.split(os.pathsep) if p]]
         env["PYTHONPATH"] = os.pathsep.join(parts)
+        if os.name == "posix" and sys.platform == "darwin":
+            env["SUDO_ASKPASS"] = str(REPO_ROOT / "src" / "tui_askpass.sh")
         return env
 
     def run(self) -> Iterator[Tuple[str, bool, Optional[int], float]]:
@@ -209,7 +228,10 @@ class CommandBroker:
         proc = self.proc
         assert proc is not None and proc.stdout is not None
         for raw in proc.stdout:
-            yield (raw.rstrip("\n"), False, None, time.monotonic() - started)
+            output = raw.rstrip("\n")
+            if "user canceled" in output.lower() or "user cancelled" in output.lower():
+                output = "Administrator authorization cancelled."
+            yield (output, False, None, time.monotonic() - started)
         rc = proc.wait()
         duration = time.monotonic() - started
         yield (f"[exit {rc} · {duration:.1f}s]", True, rc, duration)
@@ -343,19 +365,29 @@ class ConfirmScreen(ModalScreen):
         ("escape", "cancel", "Cancel"),
     ]
 
-    def __init__(self, message: str, detail: str = "This command can change system settings or saved data.") -> None:
+    def __init__(
+        self,
+        message: str,
+        detail: str = "This command can change system settings or saved data.",
+        *,
+        dangerous: bool = False,
+    ) -> None:
         super().__init__()
         self.message = message
         self.detail = detail
+        self.dangerous = dangerous
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-body"):
-            yield Label("Run this command?", classes="screen-title")
+            title = "Confirm destructive action" if self.dangerous else "Run this command?"
+            yield Label(title, classes="screen-title")
             yield Static(self.detail, id="confirm-description", markup=False)
             yield Static(f"$ msp {self.message}", id="confirm-command", markup=False)
             with Horizontal(id="confirm-actions"):
                 yield Button("Cancel", id="cancel-confirm")
-                yield Button("Run", id="accept-confirm", variant="error")
+                label = "Run anyway" if self.dangerous else "Run"
+                variant = "error" if self.dangerous else "primary"
+                yield Button(label, id="accept-confirm", variant=variant)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(event.button.id == "accept-confirm")
@@ -469,6 +501,8 @@ class MspTUI(App[None]):
     .screen-title { height: 1; text-style: bold; color: #C9D1D9; }
     .screen-toolbar { height: 3; align: left middle; }
     .screen-toolbar Button { dock: right; }
+    .action-heading { height: 1; align: left middle; }
+    .access-badge { width: auto; margin-left: 1; padding: 0 1; color: $warning; background: $surface; text-style: bold; }
     .eyebrow { color: #8B949E; text-style: bold; }
     .state-pill { color: #3FB950; text-style: bold; }
     .state-disabled { color: #F85149; }
@@ -675,11 +709,23 @@ class MspTUI(App[None]):
                 lambda ok: view.start([run_id], force=True, args={run_id: args}) if ok else None,
             )
             return
+        if command.risk == "safe_write":
+            targets = view.refreshable(run_id)
+            self.execute_commands([line + " --json"], update_view=False,
+                                  needs_root=command.needs_root,
+                                  on_complete=lambda _results: view.start(targets, force=True) if targets else view.rerender())
+            return
         targets = view.refreshable(run_id)
         # --json: the rail shows the structured result, and follow-ups (a terminate
         # that left the process running offers a force quit) can read it
         line += " --json"
         detail = "This changes system settings."
+        if command.active_network:
+            detail += " This sends network traffic to other hosts."
+        if command.llm:
+            detail += " This may send data to the configured AI provider."
+        if command.long_running:
+            detail += " It can take a while."
         if command.needs_root:
             detail += " macOS will ask for an administrator password."
         if command.risk == "dangerous":
@@ -689,10 +735,20 @@ class MspTUI(App[None]):
             if not confirmed:
                 view.rerender()  # undo an optimistic switch flip
                 return
-            self.execute_commands([line], update_view=False,
+            secret_values: list[str] = []
+            command_line = line
+            if command.control_id and command.target:
+                from src.gate import Gate
+
+                token = Gate().approve(command.control_id, command.target, risk=command.risk).get("token")
+                if token:
+                    secret_values.append(token)
+                    command_line += " --yes " + shlex.quote(token)
+            self.execute_commands([command_line], update_view=False, secret_values=secret_values,
+                                  needs_root=command.needs_root,
                                   on_complete=lambda _results: view.start(targets, force=True) if targets else view.rerender())
 
-        self.push_screen(ConfirmScreen(line, detail), decided)
+        self.push_screen(ConfirmScreen(line, detail, dangerous=command.risk == "dangerous"), decided)
 
     def on_open_page(self, message: OpenPage) -> None:
         self.switch_view_id(message.page_id)
@@ -847,22 +903,74 @@ class MspTUI(App[None]):
         if not tokens:
             self._append_output("Enter an msp command.")
             return
+        command_spec = _command_spec_for_tokens(tokens, self.commands)
         if len(tokens) > 1 and tokens[0].lower() == "net" and tokens[1].lower() in {"kill", "terminate"} and "--yes" not in tokens and "--force" not in tokens:
             tokens.append("--yes")
             line = shlex.join(tokens)
         self.select_runner_tab("logs")
-        if _requires_confirmation(tokens):
-            self.push_screen(ConfirmScreen(line), lambda confirmed: self.execute_commands([line], update_view=False) if confirmed else None)
+        requires_confirmation = _requires_confirmation(tokens) or bool(
+            command_spec and command_spec.risk in {"confirm", "dangerous"}
+        )
+
+        def run_command(confirmed: bool = True) -> None:
+            if not confirmed:
+                return
+            command_line = line
+            secret_values: list[str] = []
+            if command_spec and command_spec.control_id and command_spec.target:
+                if "--yes" in tokens:
+                    yes_index = tokens.index("--yes")
+                    if yes_index + 1 < len(tokens):
+                        secret_values.append(tokens[yes_index + 1])
+                elif "--dry-run" not in tokens:
+                    from src.gate import Gate
+
+                    token = Gate().approve(command_spec.control_id, command_spec.target,
+                                           risk=command_spec.risk).get("token")
+                    if token:
+                        secret_values.append(token)
+                        command_line += " --yes " + shlex.quote(token)
+            self.execute_commands(
+                [command_line], update_view=False, secret_values=secret_values,
+                needs_root=bool(command_spec and command_spec.needs_root),
+            )
+
+        if requires_confirmation:
+            detail = "This changes system settings."
+            if command_spec and command_spec.risk == "dangerous":
+                detail = "This action may be destructive or difficult to reverse."
+            if command_spec and command_spec.needs_root:
+                detail += " macOS will ask for an administrator password."
+            self.push_screen(
+                ConfirmScreen(
+                    line,
+                    detail,
+                    dangerous=bool(command_spec and command_spec.risk == "dangerous"),
+                ),
+                run_command,
+            )
         else:
-            self.execute_commands([line], update_view=False)
+            run_command()
         box.value = ""
 
     def _append_output(self, text: str) -> None:
-        self.query_one("#command-log", RichLog).write(text)
+        if not self.is_mounted:
+            return
+        try:
+            self.query_one("#command-log", RichLog).write(text)
+        except Exception as exc:
+            # A page worker can finish while Textual is tearing down the app.
+            # In that state its queued run messages have no command rail to write to.
+            from textual.css.query import NoMatches
+
+            if not isinstance(exc, NoMatches):
+                raise
 
     def execute_commands(
         self, commands: list[str], update_view: bool = True, view_id: Optional[str] = None,
         chat_prompt: Optional[str] = None, on_complete: Optional[Any] = None,
+        secret_values: Optional[list[str]] = None,
+        needs_root: bool = False,
     ) -> None:
         if self._command_busy:
             self._append_output("A command is already running.")
@@ -871,13 +979,19 @@ class MspTUI(App[None]):
             return
         panel = self.query_one("#command-log", RichLog)
         panel.clear()
+        secrets_to_redact = secret_values or []
+        def safe_line(value: str) -> str:
+            for secret in secrets_to_redact:
+                if secret:
+                    value = value.replace(secret, "[redacted]")
+            return value
         if chat_prompt is None:
             self.select_runner_tab("logs")
         self._command_busy = True
         self._stop_requested = False
         target_view = view_id if view_id is not None else self._current_id
         self.query_one("#stop-command", Button).disabled = False
-        self.query_one("#command-head", Label).update(Text("$ msp " + "  ·  $ msp ".join(commands)))
+        self.query_one("#command-head", Label).update(Text("$ msp " + "  ·  $ msp ".join(safe_line(c) for c in commands)))
         self._append_output("Starting…")
 
         def worker() -> None:
@@ -886,8 +1000,9 @@ class MspTUI(App[None]):
                 if self._stop_requested:
                     break
                 broker = CommandBroker(command)
+                broker.needs_root = needs_root
                 self.current_broker = broker
-                self.call_from_thread(self._append_output, f"\n$ msp {command}")
+                self.call_from_thread(self._append_output, f"\n$ msp {safe_line(command)}")
                 lines: list[str] = []
                 rc = 1
                 for output, done, return_code, elapsed in broker.run():
@@ -895,7 +1010,7 @@ class MspTUI(App[None]):
                         rc = return_code if return_code is not None else 1
                         self.call_from_thread(self._append_output, output)
                         results[command] = (rc, lines)
-                        self.call_from_thread(self._record_command, command, rc, elapsed)
+                        self.call_from_thread(self._record_command, safe_line(command), rc, elapsed)
                         self.current_broker = None
                     else:
                         lines.append(output)

@@ -43,6 +43,7 @@ msp-forensics = "src.forensics:main"
 packages = ["src", "src.schemas", "src.tui_manifest", "src.tui_pages"]
 
 [tool.setuptools.package-data]
+"src" = ["tui_askpass.sh"]
 "src.tui_manifest" = ["*.toml", "*.json", "*.md", "pages/*.toml"]
 
 [tool.pytest.ini_options]

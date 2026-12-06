@@ -26,6 +26,12 @@ command = "deps.check"
 trigger = "on_action"
 
 [[runs]]
+id = "fix"
+command = "deps.fix"
+trigger = "on_action"
+refreshes = ["deps", "doctor"]
+
+[[runs]]
 id = "install"
 command = "deps.install"
 trigger = "on_action"
@@ -119,3 +125,13 @@ title = "Apply the doctor's fixes"
 fields = ["dry_run"]
 labels = { dry_run = "Preview only (dry run)" }
 submit = "Fix…"
+
+[[slots]]
+region = "workspace.aside"
+order = 6
+component = "ActionForm"
+actions = ["fix"]
+[slots.props]
+title = "Repair dependencies"
+fields = ["fix"]
+submit = "Repair"

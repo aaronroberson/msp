@@ -106,6 +106,20 @@ args = { label = "{row.label}" }
 refreshes = ["managed", "login", "agents", "daemons", "running", "disabled", "all"]
 
 [[runs]]
+id = "pause"
+command = "startup.pause"
+trigger = "on_action"
+args = { label = "{row.label}" }
+refreshes = ["managed", "login", "agents", "daemons", "running", "disabled", "all"]
+
+[[runs]]
+id = "start"
+command = "startup.start"
+trigger = "on_action"
+args = { label = "{row.label}" }
+refreshes = ["managed", "login", "agents", "daemons", "running", "disabled", "all"]
+
+[[runs]]
 id = "agent_remove"
 command = "startup.agent-remove"
 trigger = "on_action"
@@ -247,7 +261,7 @@ region = "workspace.aside"
 order = 1
 follows = "workspace.main"
 component = "RecordInspector"
-row_actions = ["agent_disable", "agent_enable", "agent_remove", "login_remove"]
+row_actions = ["agent_disable", "agent_enable", "agent_remove", "login_remove", "pause", "start"]
 [slots.props]
 title = "Selected item"
 empty = "Select an item to inspect it."
@@ -259,6 +273,8 @@ agent_disable = "!(type == 'agent' && contains(path, '/Library/LaunchAgents/') &
 agent_enable = "!(type == 'agent' && contains(path, '/Library/LaunchAgents/') && starts_with(path, '/Users/'))"
 agent_remove = "!(type == 'agent' && contains(path, '/Library/LaunchAgents/') && starts_with(path, '/Users/'))"
 login_remove = "type != 'login_item'"
+pause = "status != 'running' || !(type == 'agent' || type == 'daemon')"
+start = "!(status == 'disabled' || status == 'not loaded') || !(type == 'agent' || type == 'daemon')"
 
 [[slots]]
 region = "workspace.aside"

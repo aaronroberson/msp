@@ -61,6 +61,13 @@ def _run(argv: list[str], privileged: bool = False) -> subprocess.CompletedProce
     if privileged and os.geteuid() != 0:
         if sys.platform != "darwin":
             raise RuntimeError("Firewall changes require macOS administrator authorization")
+        if os.environ.get("SUDO_ASKPASS"):
+            return subprocess.run(
+                ["/usr/bin/sudo", "-A", "--", *argv],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
         shell_command = shlex.join(argv)
         applescript = f"do shell script {json.dumps(shell_command)} with administrator privileges"
         return subprocess.run(["/usr/bin/osascript", "-e", applescript], capture_output=True, text=True, check=False)

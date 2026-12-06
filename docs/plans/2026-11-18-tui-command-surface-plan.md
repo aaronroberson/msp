@@ -1,6 +1,6 @@
 # Plan: TUI as the graphical shell for every `msp` command
 
-**Date:** 2026-11-18 · **Status:** Phase 0 complete (merged); Phase 1 complete (merged); Phase 2 complete (2026-11-18, branch `feat/tui-phase2-read-pages`); Phase 3 next · **Implements:** master plan T-21 (`2026-11-17-macos-privacy-cli-architecture-plan.md`) · **Extends:** `2026-11-04-tui-v2-plan.md`
+**Date:** 2026-11-18 · **Status:** Phase 0 complete (merged); Phase 1 complete (merged); Phase 2 complete (2026-11-18, branch `feat/tui-phase2-read-pages`); Phase 3 in progress (2026-12-06) · **Implements:** master plan T-21 (`2026-11-17-macos-privacy-cli-architecture-plan.md`) · **Extends:** `2026-11-04-tui-v2-plan.md`
 
 ## 0. Objective and user decisions
 
@@ -317,9 +317,9 @@ Note how outputs are reused: `snapshot list` renders as a RecordTable on Snapsho
 
 - *What the user proposed:* store the admin password in Keychain and use the Keychain prompt to release it to the process.
 - *The problem:* that makes the admin password a stored secret. The Keychain item's access list would have to include the Python interpreter, so after one "Always Allow" **any** Python script run by the user could read the admin password silently. It also turns a one-time authorization into a permanent credential.
-- *Same experience, safer:* `sudo` already supports a GUI password helper. The TUI runs privileged commands as `sudo -A msp …` with `SUDO_ASKPASS` pointing at a tiny helper that shows a native macOS password dialog (`osascript … display dialog … with hidden answer`). The helper writes the typed password to sudo's stdin. Nothing is stored, and sudo's normal timestamp caching applies.
+- *Same experience, safer:* `sudo` already supports a GUI password helper. The TUI runs manifest-marked privileged commands as `sudo -A msp …` with `SUDO_ASKPASS` pointing at the packaged `src/tui_askpass.sh`, which shows a native macOS hidden-password dialog. The helper writes the response to sudo's askpass pipe. Nothing is stored, and sudo's normal timestamp caching applies.
 - *Touch ID:* if the user adds `auth sufficient pam_tid.so` to `/etc/pam.d/sudo_local`, sudo asks for Touch ID before falling back to askpass. Setup is documented in a runbook (`docs/runbooks/tui-admin-auth.md`) and is never edited automatically.
-- *Existing privileged paths:* `firewall.py` `_run(privileged=True)` and the TUI process-stop action already elevate with `osascript … with administrator privileges` (also nothing stored). Phase 3 moves them onto the same askpass helper so there is one privilege path (one prompt style, one place to log to the privilege ledger, T-21).
+- *Existing privileged paths:* firewall changes, process termination, and startup operations that need sudo use the same askpass helper when invoked from the TUI. The standalone CLI retains its existing macOS authorization fallback. The command runner records the visible command and exit status; a durable privilege ledger remains a separate T-21 item.
 - *UX:* `needs_root` actions show a lock badge, and the confirm screen states "will ask for administrator password". Cancelling the dialog is reported as "cancelled", not as an error.
 
 ## 7. Libraries (D6)
@@ -464,9 +464,13 @@ Source: the iTerm2 audit (`docs/audits/2026-11-29-iterm2-security-audit.md`). Th
 
 **Exit criteria for §13:** the iTerm2 page toggles every setting, including the three-way one. Saving a preference needs no confirm. "Apply to iTerm2" runs after a confirm and succeeds (no `requires_approval`). `doctor fix` from the TUI succeeds the same way. `iterm2.status` is curated in `COVERAGE.md`. Tests cover safe_write running without a prompt, the token minted after a confirm (and not minted on cancel), and the Select picker.
 
+**Phase 3 continuation (2026-12-06):** askpass is implemented for TUI administrator actions, including existing firewall, process-termination, and startup elevation paths. Contextual controls were added for chain operations, dependency repair, evidence cleanup, and shell repair; coverage is 111/139 curated. Administrator badges and distinct destructive confirmations are in place. The full suite and static checks pass. See the linked audit for evidence and remaining work.
+
+The following commands remain fallback-only for specific reasons: `tcc.restore` is unsupported by the CLI; `remediate.approve` exposes its token in JSON and `remediate.apply` needs action-scoped approval tied to a plan; `ai.configure` requires a secure hidden-key/Keychain form; `startup.enable` duplicates the curated current-user LaunchAgent enable control; and `config.set` is already exposed in the global configuration modal. These are not complete curated placements and remain visible as Phase 3 follow-up.
+
 ## Status and handoffs
 
-- Audit/status log: `docs/audits/2026-11-08-tui-v2.md` (append dated sections there). Latest: Phase 2 complete (2026-11-18): every read command curated or deferred with a reason; Phase 1 deviation (actions execute in the shell with confirmation) recorded there.
+- Audit/status log: `docs/audits/2026-11-08-tui-v2.md` (append dated sections there). Latest: Phase 3 verification and confirmation polish (2026-12-06): full suite passes; secure AI configuration, token-safe remediation, and interactive authorization/mutation verification remain open.
 - Phase 0 taxonomy validation: `docs/audits/2026-11-18-envelope-taxonomy-validation.md`.
 - Generated coverage: `src/tui_manifest/COVERAGE.md` (`scripts/coverage_report.py`).
 - iTerm2 preferences and the §13 deferrals: `docs/audits/2026-11-29-iterm2-security-audit.md`.

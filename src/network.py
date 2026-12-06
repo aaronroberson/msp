@@ -305,8 +305,16 @@ class NetworkMonitor:
                 print(f"Process {pid} not found")
             except PermissionError:
                 if sys.platform == "darwin":
-                    script = f'do shell script "kill -{signal_name} {pid}" with administrator privileges'
-                    result = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True, check=False)
+                    if os.environ.get("SUDO_ASKPASS"):
+                        result = subprocess.run(
+                            ["/usr/bin/sudo", "-A", "--", "/bin/kill", f"-{signal_name}", str(pid)],
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                    else:
+                        script = f'do shell script "kill -{signal_name} {pid}" with administrator privileges'
+                        result = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True, check=False)
                     if result.returncode == 0:
                         print(f"Sent SIG{signal_name} to process {pid} with administrator authorization")
                         return True

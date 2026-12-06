@@ -61,11 +61,16 @@ class StartupManager:
         """
         try:
             if isinstance(cmd, (list, tuple)):
-                argv = (["sudo"] if sudo else []) + [str(part) for part in cmd]
+                if sudo and os.environ.get("SUDO_ASKPASS"):
+                    sudo_prefix = ["/usr/bin/sudo", "-A", "--"]
+                else:
+                    sudo_prefix = ["sudo"] if sudo else []
+                argv = sudo_prefix + [str(part) for part in cmd]
                 result = subprocess.run(argv, capture_output=True, text=True, timeout=30)
                 return result.returncode == 0, result.stdout + (result.stderr if stderr else "")
             if sudo:
-                cmd = f"sudo {cmd}"
+                prefix = "/usr/bin/sudo -A --" if os.environ.get("SUDO_ASKPASS") else "sudo"
+                cmd = f"{prefix} {cmd}"
             result = subprocess.run(
                 cmd, shell=True, capture_output=True, text=True, timeout=30
             )

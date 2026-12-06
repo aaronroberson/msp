@@ -10,6 +10,22 @@ from src.startup import StartupManager
 from src.tui_v2 import CommandBroker, MspTUI, REPO_ROOT, RUNNABLES, _requires_confirmation
 
 
+async def wait_for_page_idle(app, pilot, page_id):
+    """Let worker callbacks and any resulting refresh runs reach the UI thread."""
+    page = app.query_one(f"#page-{page_id}")
+    stable_turns = 0
+    for _ in range(100):
+        await app.workers.wait_for_complete()
+        await pilot.pause(0.05)
+        if not page.pending:
+            stable_turns += 1
+            if stable_turns == 3:
+                return
+        else:
+            stable_turns = 0
+    raise AssertionError(f"page {page_id!r} did not become idle; pending={page.pending}")
+
+
 def test_catalog_and_command_confirmations():
     assert RUNNABLES
     assert _requires_confirmation(["net", "terminate", "--pid", "22"])
@@ -25,6 +41,14 @@ def test_command_broker_argv_and_env():
     assert broker.env()["PYTHONPATH"].split(os.pathsep)[0] == str(REPO_ROOT)
 
 
+def test_privileged_command_broker_uses_askpass(monkeypatch):
+    monkeypatch.setattr("src.tui_v2.os.geteuid", lambda: 501)
+    broker = CommandBroker("firewall set --option enabled --value on", needs_root=True)
+    assert broker.argv()[:4] == ["/usr/bin/sudo", "-A", "--", os.sys.executable]
+    assert broker.argv()[-6:] == ["firewall", "set", "--option", "enabled", "--value", "on"]
+    assert broker.env()["SUDO_ASKPASS"] == str(REPO_ROOT / "src" / "tui_askpass.sh")
+
+
 def test_privacy_page_renders_firewall_rules_and_links_to_firewall():
     from textual.widgets import DataTable
 
@@ -33,10 +57,9 @@ def test_privacy_page_renders_firewall_rules_and_links_to_firewall():
     async def exercise():
         app = MspTUI(executor=run_replay)
         async with app.run_test(size=(170, 50)) as pilot:
-            await pilot.pause(0.1)
+            await pilot.pause(0.1)  # allow on_mount to select the initial dashboard
             app.switch_view_id("privacy")
-            await app.workers.wait_for_complete()
-            await pilot.pause(0.3)
+            await wait_for_page_idle(app, pilot, "privacy-settings")
             assert app.query_one("#nav-privacy").has_class("-active")
             page = app.query_one("#page-privacy-settings")
             rules = page.query_one("#table-workspace-main-2", DataTable)
@@ -131,12 +154,12 @@ def test_app_exposes_firewall_and_startup_controls(monkeypatch):
     async def exercise():
         app = MspTUI(executor=run_replay)
         async with app.run_test(size=(160, 45)) as pilot:
-            await pilot.pause(0.1)
+            await pilot.pause(0.1)  # allow on_mount to compose the page views
+            await wait_for_page_idle(app, pilot, "overview-dashboard")
             assert app.query_one("#nav-dashboard", Button).label == "Dashboard"
             assert app.query_one("#open-config", Button)
             app.switch_view_id("firewall")
-            await app.workers.wait_for_complete()
-            await pilot.pause(0.2)
+            await wait_for_page_idle(app, pilot, "security-firewall")
             page = app.query_one("#page-security-firewall")
             assert page.query("Switch")                         # firewall toggles
             assert page.query_one("#form-workspace-aside-2-path")  # add-app path field
@@ -148,9 +171,7 @@ def test_app_exposes_firewall_and_startup_controls(monkeypatch):
             await pilot.pause()
             assert app._current_id == "firewall"
             app.switch_view_id("startup")
-            await pilot.pause(0.2)
-            await app.workers.wait_for_complete()
-            await pilot.pause(0.2)
+            await wait_for_page_idle(app, pilot, "system-startup")
             startup = app.query_one("#page-system-startup")
             assert startup.query_one("#submit-workspace-aside-2", Button).label.plain == "Add Login Item"
             assert startup.query_one("#submit-workspace-aside-3", Button).label.plain == "Add LaunchAgent"
@@ -189,12 +210,11 @@ def test_page_actions_confirm_run_then_refresh(monkeypatch):
     async def exercise():
         app = MspTUI(executor=executor)
         async with app.run_test(size=(160, 45)) as pilot:
-            await pilot.pause(0.2)
-            await app.workers.wait_for_complete()
+            await pilot.pause(0.1)  # allow on_mount to compose the page views
+            await wait_for_page_idle(app, pilot, "overview-dashboard")
             executed.clear()                               # the dashboard opened first
             app.switch_view_id("firewall")
-            await app.workers.wait_for_complete()
-            await pilot.pause(0.2)
+            await wait_for_page_idle(app, pilot, "security-firewall")
             assert executed == ["fw"]
             page = app.query_one("#page-security-firewall")
             page.query_one("#form-workspace-aside-2-path").value = "/Applications/My App.app"
@@ -203,17 +223,159 @@ def test_page_actions_confirm_run_then_refresh(monkeypatch):
             confirm = app.screen
             assert "firewall app add '/Applications/My App.app'" in str(confirm.query_one("#confirm-command").render())
             assert "administrator password" in str(confirm.query_one("#confirm-description").render())
+            assert confirm.query_one("#accept-confirm", Button).label.plain == "Run"
+            assert confirm.query_one("#accept-confirm", Button).variant == "primary"
             await pilot.press("escape")                    # cancel: nothing runs
             await pilot.pause(0.1)
             assert lines == []
             page.query_one("#submit-workspace-aside-2", Button).press()
             await pilot.pause(0.1)
             await pilot.press("y")
-            await app.workers.wait_for_complete()
-            await pilot.pause(0.3)
-            await app.workers.wait_for_complete()
+            await wait_for_page_idle(app, pilot, "security-firewall")
             assert lines == ["firewall app add '/Applications/My App.app' --json"]
             assert executed == ["fw", "fw"]                # refreshed exactly its read
+
+    asyncio.run(exercise())
+
+
+def test_destructive_confirmation_is_distinct_from_regular_changes():
+    import src.tui_v2 as tui_v2
+
+    async def exercise():
+        app = MspTUI()
+        async with app.run_test(size=(120, 35)) as pilot:
+            await pilot.pause(0.1)
+            app.push_screen(tui_v2.ConfirmScreen("forensics clean --path /tmp/archive", dangerous=True))
+            await pilot.pause()
+            confirm = app.screen
+            assert "destructive" in str(confirm.query_one(".screen-title").render()).lower()
+            assert confirm.query_one("#accept-confirm", Button).label.plain == "Run anyway"
+            assert confirm.query_one("#accept-confirm", Button).variant == "error"
+            await pilot.press("escape")
+
+    asyncio.run(exercise())
+
+
+def test_iterm2_choice_changes_save_without_confirmation(monkeypatch):
+    import src.tui_v2 as tui_v2
+    from textual.widgets import Select
+
+    from src.tui_pages.runtime import run_replay
+
+    lines = []
+
+    class RecordingBroker:
+        def __init__(self, line):
+            lines.append(line)
+
+        def run(self):
+            yield ("[exit 0 · 0.0s]", True, 0, 0.0)
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(tui_v2, "CommandBroker", RecordingBroker)
+
+    async def exercise():
+        app = MspTUI(executor=run_replay)
+        async with app.run_test(size=(160, 45)) as pilot:
+            await pilot.pause(0.2)
+            await app.workers.wait_for_complete()
+            app.switch_view_id("security.terminal")
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.5)
+            page = app.query_one("#page-security-terminal")
+            picker = page.query_one("#choice-workspace-main-1-0", Select)
+            assert picker.value == "ask"
+            picker.value = "never"
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.1)
+            assert lines == ["iterm2 set clipboard_read never --json"]
+            assert not isinstance(app.screen, tui_v2.ConfirmScreen)
+
+    asyncio.run(exercise())
+
+
+def test_confirmed_iterm2_apply_uses_token_without_logging_it(monkeypatch):
+    import src.gate as gate
+    import src.tui_v2 as tui_v2
+    from textual.widgets import Button
+
+    from src.tui_pages.runtime import run_replay
+
+    token = "private-test-token"
+    lines = []
+
+    class RecordingBroker:
+        def __init__(self, line):
+            lines.append(line)
+
+        def run(self):
+            yield ("[exit 0 · 0.0s]", True, 0, 0.0)
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(tui_v2, "CommandBroker", RecordingBroker)
+    monkeypatch.setattr(gate.Gate, "approve", lambda self, *args, **kwargs: {"token": token})
+
+    async def exercise():
+        app = MspTUI(executor=run_replay)
+        async with app.run_test(size=(160, 45)) as pilot:
+            await pilot.pause(0.2)
+            await app.workers.wait_for_complete()
+            app.switch_view_id("security.terminal")
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.2)
+            page = app.query_one("#page-security-terminal")
+            page.query_one("#submit-workspace-aside-1", Button).press()
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, tui_v2.ConfirmScreen)
+            await pilot.press("y")
+            await app.workers.wait_for_complete()
+            assert lines == [f"iterm2 apply --json --yes {token}"]
+            assert token not in str(app.query_one("#command-head").render())
+            assert all(token not in entry[0] for entry in app.command_history)
+
+    asyncio.run(exercise())
+
+
+def test_typed_approval_command_mints_and_redacts_token(monkeypatch):
+    import src.gate as gate
+    import src.tui_v2 as tui_v2
+    from textual.widgets import Input
+    from src.tui_pages.runtime import run_replay
+
+    token = "typed-private-token"
+    lines = []
+
+    class RecordingBroker:
+        def __init__(self, line):
+            lines.append(line)
+
+        def run(self):
+            yield ("[exit 0 · 0.0s]", True, 0, 0.0)
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(tui_v2, "CommandBroker", RecordingBroker)
+    monkeypatch.setattr(gate.Gate, "approve", lambda self, *args, **kwargs: {"token": token})
+
+    async def exercise():
+        app = MspTUI(executor=run_replay)
+        async with app.run_test(size=(160, 45)) as pilot:
+            await pilot.pause(0.1)
+            command = app.query_one("#command-input", Input)
+            command.value = "doctor fix"
+            app.submit_command()
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, tui_v2.ConfirmScreen)
+            await pilot.press("y")
+            await app.workers.wait_for_complete()
+            assert lines == [f"doctor fix --yes {token}"]
+            assert token not in str(app.query_one("#command-head").render())
+            assert all(token not in entry[0] for entry in app.command_history)
 
     asyncio.run(exercise())
 
@@ -377,9 +539,7 @@ def test_every_curated_page_and_tab_renders_its_runs():
                 for tab in [t.id for t in spec.tabs] or [None]:
                     if tab:
                         page.show_tab(tab)
-                    await pilot.pause(0.1)
-                    await app.workers.wait_for_complete()
-                    await pilot.pause(0.1)
+                    await wait_for_page_idle(app, pilot, page_id.replace(".", "-"))
                 for slot in spec.slots:
                     result = page.scheduler.results.get(slot.run or "")
                     widget = page.slots[f"{slot.region}#{slot.order}"]

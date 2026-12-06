@@ -32,6 +32,12 @@ command = "tune.fix"
 trigger = "on_action"
 refreshes = ["tune"]
 
+[[runs]]
+id = "shell_repair"
+command = "shell.repair"
+trigger = "on_action"
+refreshes = ["shell"]
+
 [[slots]]
 region = "strip"
 order = 1
@@ -77,3 +83,15 @@ tab = "system"
 title = "Apply fixes"
 labels = { dry_run = "Preview only (dry run)" }
 submit = "Fix…"
+
+[[slots]]
+region = "workspace.aside"
+order = 3
+component = "ActionForm"
+actions = ["shell_repair"]
+tab = "shell"
+[slots.props]
+title = "Repair shell startup"
+fields = ["dry_run", "fix", "profile", "categories", "scope"]
+labels = { dry_run = "Preview only", fix = "Apply eligible fixes" }
+submit = "Review repairs…"

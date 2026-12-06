@@ -1,6 +1,6 @@
 # Automation ▸ Chains (template: catalog). Saved command chains and their steps.
-# Running and watching chains arrives with the pipeline/live panels (Phases 4–5);
-# define / import / export / delete stay on the fallback page until Phase 3.
+# Chain actions are shown beside the catalog; execution still requires a clear
+# confirm because a chain can invoke several commands and an AI provider.
 
 [page]
 id = "automation.chains"
@@ -12,6 +12,42 @@ template = "catalog"
 [[runs]]
 id = "list"
 command = "chain.list"
+
+[[runs]]
+id = "define"
+command = "chain.define"
+trigger = "on_action"
+refreshes = ["list"]
+
+[[runs]]
+id = "delete"
+command = "chain.delete"
+trigger = "on_action"
+args = { name = "{row.name}" }
+refreshes = ["list"]
+
+[[runs]]
+id = "export"
+command = "chain.export"
+trigger = "on_action"
+args = { name = "{row.name}" }
+
+[[runs]]
+id = "import"
+command = "chain.import"
+trigger = "on_action"
+refreshes = ["list"]
+
+[[runs]]
+id = "run"
+command = "chain.run"
+trigger = "on_action"
+
+[[runs]]
+id = "run_selected"
+command = "chain.run"
+trigger = "on_action"
+args = { name = "{row.name}" }
 
 [[slots]]
 region = "workspace.main"
@@ -25,8 +61,45 @@ region = "workspace.aside"
 order = 1
 follows = "workspace.main#1"
 component = "RecordInspector"
+row_actions = ["run_selected", "export", "delete"]
 [slots.props]
 title = "Chain"
 empty = "Select a chain."
 fields = ["name", "description", "steps", "interval", "default"]
-labels = { steps = "Steps", interval = "Interval (s)", default = "Built-in" }
+labels = { steps = "Steps", interval = "Interval (s)", default = "Built-in", run_selected = "Run" }
+
+[[slots]]
+region = "workspace.aside"
+order = 2
+component = "ActionForm"
+actions = ["define"]
+[slots.props]
+title = "Create a chain"
+fields = ["name", "steps", "description", "interval"]
+required = ["name", "steps"]
+submit = "Save chain"
+placeholders = { name = "nightly-check", steps = "scan quick, doctor", description = "What this chain does" }
+
+[[slots]]
+region = "workspace.aside"
+order = 3
+component = "ActionForm"
+actions = ["import"]
+[slots.props]
+title = "Import a chain"
+fields = ["file"]
+required = ["file"]
+submit = "Import"
+placeholders = { file = "~/Downloads/chain.json" }
+
+[[slots]]
+region = "workspace.aside"
+order = 4
+component = "ActionForm"
+actions = ["run"]
+[slots.props]
+title = "Run a chain"
+fields = ["name", "prompt"]
+required = ["name"]
+submit = "Run chain"
+placeholders = { name = "Select a chain", prompt = "Optional instructions" }

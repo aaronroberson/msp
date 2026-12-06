@@ -39,6 +39,11 @@ trigger = "on_action"
 args = { name = "{row.name}" }
 refreshes = ["list"]
 
+[[runs]]
+id = "clean"
+command = "forensics.clean"
+trigger = "on_action"
+
 [[slots]]
 region = "strip"
 order = 1
@@ -91,3 +96,16 @@ actions = ["capture"]
 title = "Capture a snapshot"
 submit = "Capture"
 placeholders = { name = "Name (optional)" }
+
+[[slots]]
+region = "workspace.aside"
+order = 3
+component = "ActionForm"
+actions = ["clean"]
+[slots.props]
+title = "Remove collected evidence"
+fields = ["path", "dry_run", "force"]
+required = ["path"]
+labels = { path = "Path", dry_run = "Preview only", force = "Permanently remove" }
+submit = "Review cleanup…"
+placeholders = { path = "Path to a collected evidence folder" }
