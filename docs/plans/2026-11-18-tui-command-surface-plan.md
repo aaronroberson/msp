@@ -1,6 +1,6 @@
 # Plan: TUI as the graphical shell for every `msp` command
 
-**Date:** 2026-11-18 · **Status:** Phase 0 complete (merged); Phase 1 complete (merged); Phase 2 complete (2026-11-18, branch `feat/tui-phase2-read-pages`); Phase 3 in progress (2026-12-06) · **Implements:** master plan T-21 (`2026-11-17-macos-privacy-cli-architecture-plan.md`) · **Extends:** `2026-11-04-tui-v2-plan.md`
+**Date:** 2026-11-18 · **Status:** Phase 0 complete (merged); Phase 1 complete (merged); Phase 2 complete (2026-11-18, branch `feat/tui-phase2-read-pages`); Phase 3 implementation complete (2026-12-06), live acceptance pending · **Implements:** master plan T-21 (`2026-11-17-macos-privacy-cli-architecture-plan.md`) · **Extends:** `2026-11-04-tui-v2-plan.md`
 
 ## 0. Objective and user decisions
 
@@ -464,7 +464,7 @@ Source: the iTerm2 audit (`docs/audits/2026-11-29-iterm2-security-audit.md`). Th
 
 **Exit criteria for §13:** the iTerm2 page toggles every setting, including the three-way one. Saving a preference needs no confirm. "Apply to iTerm2" runs after a confirm and succeeds (no `requires_approval`). `doctor fix` from the TUI succeeds the same way. `iterm2.status` is curated in `COVERAGE.md`. Tests cover safe_write running without a prompt, the token minted after a confirm (and not minted on cancel), and the Select picker.
 
-**Phase 3 continuation (2026-12-06):** askpass is implemented for TUI administrator actions, including existing firewall, process-termination, and startup elevation paths. Contextual controls were added for chain operations, dependency repair, evidence cleanup, and shell repair; coverage is now 112/139 curated. Administrator badges and distinct destructive confirmations are in place. AI provider configuration now has a masked form and sends keys to the local CLI via stdin for Keychain storage. See the linked audit for verification and remaining work.
+**Phase 3 continuation (2026-12-06):** askpass is implemented for TUI administrator actions, including existing firewall, process-termination, and startup elevation paths. Contextual controls were added for chain operations, dependency repair, evidence cleanup, and shell repair; coverage is now 114/139 curated. Administrator badges and distinct destructive confirmations are in place. AI provider configuration now has a masked form and sends keys to the local CLI via stdin for Keychain storage. The iTerm2 preference reset is available on the Terminal security page. Phase 3 implementation is complete; interactive askpass and controlled host-mutation acceptance remain pending. See the linked audit for verification and remaining work.
 
 The following commands remain fallback-only for specific reasons: `tcc.restore` is unsupported by the CLI; `remediate.approve` remains fallback-only because its token output is intentionally private, while `remediate.apply` now has a curated review screen with action-scoped approvals and selected-action filtering; `remediate.plan` remains part of the deferred pipeline; `startup.enable` duplicates the curated current-user LaunchAgent enable control; and `config.set` is already exposed in the global configuration modal. The AI configure command has a curated secure provider form.
 

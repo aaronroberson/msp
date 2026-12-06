@@ -338,6 +338,52 @@ def test_iterm2_choice_changes_save_without_confirmation(monkeypatch):
     asyncio.run(exercise())
 
 
+def test_iterm2_reset_restores_selected_preference_and_refreshes_status(monkeypatch):
+    import src.tui_v2 as tui_v2
+    from textual.widgets import Select
+
+    from src.tui_pages.runtime import run_replay
+
+    lines, executed = [], []
+
+    class RecordingBroker:
+        def __init__(self, line):
+            lines.append(line)
+
+        def run(self):
+            yield ("[exit 0 · 0.0s]", True, 0, 0.0)
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(tui_v2, "CommandBroker", RecordingBroker)
+
+    def executor(run_id, command, args):
+        executed.append(run_id)
+        return run_replay(run_id, command, args)
+
+    async def exercise():
+        app = MspTUI(executor=executor)
+        async with app.run_test(size=(160, 45)) as pilot:
+            await pilot.pause(0.2)
+            await app.workers.wait_for_complete()
+            app.switch_view_id("security.terminal")
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.2)
+            executed.clear()
+            page = app.query_one("#page-security-terminal")
+            picker = page.query_one("#form-workspace-aside-2-setting", Select)
+            picker.value = "clipboard_read"
+            page.query_one("#submit-workspace-aside-2", Button).press()
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.1)
+            assert lines == ["iterm2 reset clipboard_read --json"]
+            assert executed == ["status"]
+            assert not isinstance(app.screen, tui_v2.ConfirmScreen)
+
+    asyncio.run(exercise())
+
+
 def test_confirmed_iterm2_apply_uses_token_without_logging_it(monkeypatch):
     import src.gate as gate
     import src.tui_v2 as tui_v2

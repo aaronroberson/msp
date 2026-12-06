@@ -25,6 +25,12 @@ command = "iterm2.apply"
 trigger = "on_action"
 refreshes = ["status"]
 
+[[runs]]
+id = "reset"
+command = "iterm2.reset"
+trigger = "on_action"
+refreshes = ["status"]
+
 [[slots]]
 region = "notice"
 order = 1
@@ -67,3 +73,13 @@ actions = ["apply"]
 title = "Apply preferences"
 fields = ["dry_run"]
 submit = "Apply to iTerm2"
+
+[[slots]]
+region = "workspace.aside"
+order = 2
+component = "ActionForm"
+actions = ["reset"]
+[slots.props]
+title = "Reset a preference"
+fields = ["setting"]
+submit = "Restore default"
