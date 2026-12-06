@@ -1026,6 +1026,7 @@ class MspTUI(App[None]):
         secret_values: Optional[list[str]] = None,
         needs_root: bool = False,
         stdin_data: Optional[bytes] = None,
+        private_output: bool = False,
     ) -> None:
         if self._command_busy:
             self._append_output("A command is already running.")
@@ -1066,15 +1067,27 @@ class MspTUI(App[None]):
                 for output, done, return_code, elapsed in broker.run():
                     if done:
                         rc = return_code if return_code is not None else 1
-                        self.call_from_thread(self._append_output, output)
+                        if private_output:
+                            self.call_from_thread(self._append_output, f"Private output hidden · exit {rc}")
+                        else:
+                            self.call_from_thread(self._append_output, output)
                         results[command] = (rc, lines)
                         self.call_from_thread(self._record_command, safe_line(command), rc, elapsed)
                         self.current_broker = None
                     else:
-                        safe_output = safe_line(output)
-                        lines.append(safe_output)
-                        self.call_from_thread(self._append_output, safe_output)
-            self.call_from_thread(self._commands_complete, results, update_view, target_view, chat_prompt)
+                        if private_output:
+                            lines.append(output)
+                        else:
+                            safe_output = safe_line(output)
+                            lines.append(safe_output)
+                            self.call_from_thread(self._append_output, safe_output)
+            self.call_from_thread(
+                self._commands_complete,
+                {} if private_output else results,
+                update_view,
+                target_view,
+                chat_prompt,
+            )
             if on_complete is not None:
                 self.call_from_thread(on_complete, results)
 

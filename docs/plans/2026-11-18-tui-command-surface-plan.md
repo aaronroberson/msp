@@ -470,7 +470,7 @@ The following commands remain fallback-only for specific reasons: `tcc.restore` 
 
 ## Status and handoffs
 
-- Audit/status log: `docs/audits/2026-11-08-tui-v2.md` (append dated sections there). Latest: remediation stdin approval foundation (2026-12-06); TUI review/apply controls and interactive authorization/mutation verification remain open.
+- Audit/status log: `docs/audits/2026-11-08-tui-v2.md` (append dated sections there). Latest: private execution output for secure flows (2026-12-06); remediation review/apply controls and interactive authorization/mutation verification remain open.
 - Phase 0 taxonomy validation: `docs/audits/2026-11-18-envelope-taxonomy-validation.md`.
 - Generated coverage: `src/tui_manifest/COVERAGE.md` (`scripts/coverage_report.py`).
 - iTerm2 preferences and the §13 deferrals: `docs/audits/2026-11-29-iterm2-security-audit.md`.

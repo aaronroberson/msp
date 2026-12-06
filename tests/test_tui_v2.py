@@ -422,6 +422,48 @@ def test_typed_approval_command_mints_and_redacts_token(monkeypatch):
     asyncio.run(exercise())
 
 
+def test_private_command_output_is_hidden_from_execution_logs(monkeypatch):
+    import src.tui_v2 as tui_v2
+    from src.tui_pages.runtime import run_replay
+
+    secret_payload = '{"token":"private-approval-value"}'
+    logs = []
+    captured = {}
+
+    class PrivateOutputBroker:
+        def __init__(self, line):
+            self.line = line
+            self.stdin_data = None
+            self.needs_root = False
+
+        def run(self):
+            yield (secret_payload, False, None, 0.0)
+            yield ("[exit 0 · 0.0s]", True, 0, 0.0)
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(tui_v2, "CommandBroker", PrivateOutputBroker)
+
+    async def exercise():
+        app = MspTUI(executor=run_replay)
+        app._append_output = lambda message: logs.append(str(message))
+        async with app.run_test(size=(160, 45)) as pilot:
+            await pilot.pause(0.1)
+            app.execute_commands(
+                ["remediate approve - --plan-stdin --action action"],
+                update_view=False,
+                private_output=True,
+                on_complete=lambda results: captured.update(results),
+            )
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.1)
+
+    asyncio.run(exercise())
+    assert secret_payload not in "\n".join(logs)
+    assert secret_payload in str(captured)
+
+
 def test_palette_lists_sidebar_screens_and_opens_the_firewall_add_form():
     from textual.widgets import Input
 
