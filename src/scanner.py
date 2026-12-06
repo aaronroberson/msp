@@ -89,7 +89,8 @@ def collect_health_checks() -> List[Dict[str, Any]]:
     """Gather canonical health checks from all collectors.
 
     Single composition point: tune's checks (single implementation after
-    the doctor/tune merge) + scanner's permission audit.
+    the doctor/tune merge), scanner's permission audit, environment syntax,
+    and iTerm2 configuration.
     """
     from src.tune import Tuner  # lazy: keep scan imports light
     tuner = Tuner()
@@ -113,6 +114,8 @@ def collect_health_checks() -> List[Dict[str, Any]]:
     checks.extend(canonicalize_checks(
         collect_iterm2_checks(), collector="iterm2", args=argv, timestamp=now
     ))
+    from src.env_audit import collect_environment_checks
+    checks.extend(collect_environment_checks())
     return checks
 
 

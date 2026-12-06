@@ -211,6 +211,7 @@ class DependencyManager:
         ("system", "System:"),
         ("permissions", "Protected files:"),
         ("terminal", "Terminal (iTerm2):"),
+        ("environment", "Project environment:"),
         ("security", "Security:"),
     ]
 
@@ -237,38 +238,41 @@ class DependencyManager:
             SecurityScanner().scan_deep()
 
     def _render_health(self) -> bool:
-        """Render health from the persisted scan bundle (~/.msp/scans/latest.json).
-
-        doctor no longer runs checks inline — `msp scan` is the collector.
-        Returns True when no issue-severity checks are recorded.
-        """
+        """Render persisted scan health plus a fresh project environment check."""
         from src.scanner import read_latest_scan, scan_bundle_path
+        from src.env_audit import collect_environment_checks
+
         bundle = read_latest_scan()
         if bundle is None:
             self._offer_scan()
             bundle = read_latest_scan()
+
+        live_environment = collect_environment_checks()
+        stored_checks = (bundle or {}).get("checks", [])
+        checks = [c for c in stored_checks if c.get("domain") != "environment"]
+        checks.extend(live_environment)
+
         if bundle is None:
             print("Health:\n")
             print(f"  No scan results yet ({scan_bundle_path()}).")
             print("  Run 'msp scan quick' (fast) or 'msp scan deep' (thorough) to collect them.\n")
-            return True
-
-        from datetime import datetime as _dt
-        health_ok = True
-        try:
-            ts = _dt.fromisoformat(bundle.get("timestamp", ""))
-            age_days = (_dt.now() - ts).days
-            if age_days >= 7:
-                print(f"  Note: scan results are {age_days} days old — run 'msp scan quick' to refresh.\n")
-            print(f"Health (scan from {ts:%Y-%m-%d %H:%M}):\n")
-        except (ValueError, TypeError):
-            print("Health:\n")
+        else:
+            from datetime import datetime as _dt
+            try:
+                ts = _dt.fromisoformat(bundle.get("timestamp", ""))
+                age_days = (_dt.now() - ts).days
+                if age_days >= 7:
+                    print(f"  Note: scan results are {age_days} days old — run 'msp scan quick' to refresh.\n")
+                print(f"Health (scan from {ts:%Y-%m-%d %H:%M}; environment checked now):\n")
+            except (ValueError, TypeError):
+                print("Health (environment checked now):\n")
 
         grouped: Dict[str, List[Dict[str, Any]]] = {}
-        for c in bundle.get("checks", []):
+        for c in checks:
             grouped.setdefault(c.get("domain", "security"), []).append(c)
 
         rendered = False
+        health_ok = True
         for domain, heading in self._DOMAIN_HEADINGS:
             entries = grouped.get(domain)
             if not entries:
@@ -309,8 +313,10 @@ class DependencyManager:
         return health_ok
 
     def doctor_report(self) -> Dict[str, Any]:
-        """Structured doctor result: dependency state plus the latest persisted scan."""
+        """Structured doctor result with persisted scan and live env validation."""
         from src.scanner import read_latest_scan, scan_bundle_path
+        from src.env_audit import collect_environment_checks
+
         results = self.check_all()
         dependencies = [
             {
@@ -324,13 +330,18 @@ class DependencyManager:
         ]
         missing = [dep for dep in dependencies if dep["status"] != DepStatus.INSTALLED.value]
         bundle = read_latest_scan()
-        checks = (bundle or {}).get("checks", [])
+        environment_checks = collect_environment_checks()
+        checks = [
+            c for c in (bundle or {}).get("checks", [])
+            if c.get("domain") != "environment"
+        ] + environment_checks
         health_ok = not any(check.get("status") not in {"ok", "n/a"} for check in checks)  # same rule as _render_health
         return {
             "ok": not any(dep["required"] for dep in missing) and health_ok,
             "dependencies": dependencies,
             "missing_required": [dep["name"] for dep in missing if dep["required"]],
             "missing_optional": [dep["name"] for dep in missing if not dep["required"]],
+            "environment_checks": environment_checks,
             "scan": None if bundle is None else {
                 "timestamp": bundle.get("timestamp"),
                 "path": str(scan_bundle_path()),
