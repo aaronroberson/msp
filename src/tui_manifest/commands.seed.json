@@ -1253,6 +1253,14 @@
               "help": "Actually execute commands."
             },
             {
+              "name": "approval_bundle_stdin",
+              "kind": "flag",
+              "positional": false,
+              "option": "--approval-bundle-stdin",
+              "required": false,
+              "help": "Read {plan, approvals:{action_id:token}} from stdin. Use plan path '-'."
+            },
+            {
               "name": "output",
               "kind": "text",
               "positional": false,
@@ -1306,6 +1314,14 @@
               "option": null,
               "required": true,
               "help": "Path to remediation plan JSON."
+            },
+            {
+              "name": "plan_stdin",
+              "kind": "flag",
+              "positional": false,
+              "option": "--plan-stdin",
+              "required": false,
+              "help": "Read the plan JSON from stdin. Use plan path '-'."
             },
             {
               "name": "action",

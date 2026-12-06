@@ -233,7 +233,7 @@ class RemediationPlanner:
         max_safety: str = "destructive",
         timeout: float = 60,
         gate: Optional[Gate] = None,
-        tokens: Optional[Sequence[str]] = None,
+        tokens: Optional[Sequence[str] | Mapping[str, str]] = None,
         prompt: Optional[Callable[[str], bool]] = None,
     ) -> List[RemediationResult]:
         self._validate_safety(max_safety)
@@ -612,11 +612,21 @@ class RemediationPlanner:
     def _gate_decision(
         gate: Gate,
         action: RemediationAction,
-        tokens: Optional[Sequence[str]],
+        tokens: Optional[Sequence[str] | Mapping[str, str]],
     ) -> Any:
         """Authorize ``action``: try supplied tokens first; a supplied token
         that fails validation is a refusal (never a fallback to prompting)."""
         target = RemediationPlanner._action_target(action)
+        if isinstance(tokens, Mapping):
+            token = tokens.get(action.id)
+            if not token:
+                return gate.decide(
+                    risk_class=SAFETY_TO_RISK[action.safety],
+                    control_id=action.finding_id,
+                    target=target,
+                )
+            return gate.validate(token, action.finding_id, target)
+
         refused = None
         for token in tokens or ():
             decision = gate.validate(token, action.finding_id, target)
@@ -706,6 +716,8 @@ def _normalize_tcc_service(service: str) -> Optional[str]:
 
 
 def _read_json_file(path: str) -> Any:
+    if path == "-":
+        return json.load(sys.stdin)
     with Path(path).open("r", encoding="utf-8") as handle:
         return json.load(handle)
 
@@ -775,6 +787,11 @@ def build_parser() -> argparse.ArgumentParser:
     apply_parser = subparsers.add_parser("apply", help="Dry-run or apply a remediation plan.")
     apply_parser.add_argument("plan_json", help="Path to remediation plan JSON.")
     apply_parser.add_argument("--apply", action="store_true", help="Actually execute commands.")
+    apply_parser.add_argument(
+        "--approval-bundle-stdin",
+        action="store_true",
+        help="Read {plan, approvals:{action_id:token}} from stdin. Use plan path '-'.",
+    )
     apply_parser.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Emit JSON instead of text.")
     apply_parser.add_argument("--output", help="Write output to a file.")
     apply_parser.add_argument(
@@ -802,6 +819,11 @@ def build_parser() -> argparse.ArgumentParser:
         "approve", help="Mint an approval token for a plan action."
     )
     approve_parser.add_argument("plan_json", help="Path to remediation plan JSON.")
+    approve_parser.add_argument(
+        "--plan-stdin",
+        action="store_true",
+        help="Read the plan JSON from stdin. Use plan path '-'.",
+    )
     approve_parser.add_argument("--action", required=True, help="Action id to approve.")
     approve_parser.add_argument(
         "--ttl",
@@ -891,6 +913,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     try:
         if args.command == "approve":
+            if args.plan_stdin and args.plan_json != "-":
+                raise ValueError("--plan-stdin requires plan path '-'.")
             plan = RemediationPlan.from_dict(_read_json_file(args.plan_json))
             action = next(
                 (candidate for candidate in plan.actions if candidate.id == args.action),
@@ -925,14 +949,36 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             _write_output(output, args.output)
             return 0
 
-        plan = RemediationPlan.from_dict(_read_json_file(args.plan_json))
+        approval_tokens: Sequence[str] | Mapping[str, str]
+        if args.approval_bundle_stdin:
+            if not args.apply or args.plan_json != "-":
+                raise ValueError("--approval-bundle-stdin requires --apply and plan path '-'.")
+            if args.yes:
+                raise ValueError("Do not combine --approval-bundle-stdin with --yes.")
+            bundle = _read_json_file("-")
+            if not isinstance(bundle, Mapping) or not isinstance(bundle.get("plan"), Mapping):
+                raise ValueError("Approval bundle must contain a plan object.")
+            approvals = bundle.get("approvals", {})
+            if not isinstance(approvals, Mapping) or any(
+                not isinstance(key, str) or not isinstance(value, str) or not value
+                for key, value in approvals.items()
+            ):
+                raise ValueError("Approval bundle approvals must map action ids to tokens.")
+            plan = RemediationPlan.from_dict(bundle["plan"])
+            approval_tokens = dict(approvals)
+        else:
+            if args.plan_json == "-":
+                raise ValueError("Plan path '-' requires --approval-bundle-stdin for apply.")
+            plan = RemediationPlan.from_dict(_read_json_file(args.plan_json))
+            approval_tokens = []
         gate = None
-        yes_tokens: List[str] = []
+        yes_tokens: Sequence[str] | Mapping[str, str] = approval_tokens
         prompt = None
         if args.apply:
             gate = Gate()
             yes_values = args.yes or []
-            yes_tokens = [token for token in yes_values if token]
+            if not args.approval_bundle_stdin:
+                yes_tokens = [token for token in yes_values if token]
             bare_yes = "" in yes_values
             if sys.stdin.isatty() and not bare_yes:
                 prompt = _interactive_prompt
