@@ -231,6 +231,36 @@ class RemediateCliGateTests(unittest.TestCase):
             )
         self.assertEqual(code, 0)
 
+    def test_cli_apply_rejects_token_bound_to_another_action(self):
+        action = _action("security_lock", "SEC-003", "medium", ["echo", "locked"])
+        plan = _plan([action])
+        foreign_token = Gate().approve("FW-001", "echo selected")["token"]
+        bundle = json.dumps({
+            "plan": plan.to_dict(),
+            "selected_action_ids": [action.id],
+            "approvals": {action.id: foreign_token},
+        })
+        captured = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(bundle)), mock.patch("sys.stdout", captured):
+            code = remediate_main(
+                ["apply", "-", "--apply", "--approval-bundle-stdin", "--json"]
+            )
+        payload = json.loads(captured.getvalue())
+        self.assertEqual(code, 2)
+        self.assertEqual(payload["results"][0]["status"], "requires_approval")
+        self.assertIsNone(payload["results"][0]["command_result"])
+
+    def test_cli_apply_rejects_action_ids_outside_plan(self):
+        plan = _plan([_action("fw_enable", "FW-001", "low", ["echo", "safe"])])
+        bundle = json.dumps({"plan": plan.to_dict(), "selected_action_ids": ["unknown"]})
+        stderr = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(bundle)), mock.patch("sys.stderr", stderr):
+            code = remediate_main(
+                ["apply", "-", "--apply", "--approval-bundle-stdin", "--json"]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("must belong to the supplied plan", stderr.getvalue())
+
     def test_cli_approve_accepts_plan_from_stdin(self):
         plan = _plan([_action("fw_enable", "FW-001", "medium", ["echo", "confirm"])])
         captured = io.StringIO()

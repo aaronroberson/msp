@@ -544,6 +544,39 @@ def test_remediation_review_applies_only_selected_plan_action(tmp_path, monkeypa
     asyncio.run(exercise())
 
 
+def test_cancelled_remediation_confirmation_mints_no_approval_or_apply_command():
+    import asyncio
+    from src.tui_v2 import ConfirmScreen
+    from src.tui_pages.runtime import run_replay
+
+    action = {
+        "id": "cancelled_action",
+        "finding_id": "FW-001",
+        "title": "Cancelled action",
+        "safety": "medium",
+        "command": ["echo", "would-change"],
+        "requires_sudo": False,
+    }
+
+    async def exercise():
+        app = MspTUI(executor=run_replay)
+        async with app.run_test(size=(160, 45)) as pilot:
+            await pilot.pause(0.1)
+            app._confirm_remediation_apply(
+                {"actions": [action]},
+                '{"actions": []}',
+                [action],
+                [action["id"]],
+            )
+            assert isinstance(app.screen, ConfirmScreen)
+            await pilot.press("n")
+            await pilot.pause(0.1)
+            assert not app._command_busy
+            assert app.command_history == []
+
+    asyncio.run(exercise())
+
+
 def test_palette_lists_sidebar_screens_and_opens_the_firewall_add_form():
     from textual.widgets import Input
 
