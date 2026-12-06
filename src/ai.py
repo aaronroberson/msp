@@ -190,17 +190,64 @@ def get_keychain_key(provider_name: str) -> Optional[str]:
 
 def save_keychain_key(provider_name: str, key: str) -> bool:
     """Save API key for provider to macOS Keychain."""
+    if sys.platform != "darwin":
+        return False
+    password = None
+    item = None
+    core_foundation = None
     try:
+        import ctypes
+
         user = os.environ.get("USER", "")
-        service = f"{KEYCHAIN_SERVICE_PREFIX}{provider_name}"
-        r = subprocess.run(
-            ["security", "add-generic-password", "-s", service,
-             "-a", user, "-w", key, "-U"],
-            capture_output=True, timeout=10,
-        )
-        return r.returncode == 0
+        service = f"{KEYCHAIN_SERVICE_PREFIX}{provider_name}".encode()
+        account = user.encode()
+        key_bytes = key.encode()
+        password = ctypes.create_string_buffer(key_bytes)
+        security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+        core_foundation = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        item = ctypes.c_void_p()
+
+        find = security.SecKeychainFindGenericPassword
+        find.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p,
+            ctypes.c_uint32, ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p),
+        ]
+        find.restype = ctypes.c_int32
+        status = find(None, len(service), service, len(account), account, None, None, ctypes.byref(item))
+
+        if status == 0:
+            modify = security.SecKeychainItemModifyAttributesAndData
+            modify.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+            modify.restype = ctypes.c_int32
+            status = modify(item, None, len(key_bytes), ctypes.cast(password, ctypes.c_void_p))
+        elif status == -25300:  # errSecItemNotFound
+            add = security.SecKeychainAddGenericPassword
+            add.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p,
+                ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32,
+                ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+            ]
+            add.restype = ctypes.c_int32
+            status = add(
+                None, len(service), service, len(account), account,
+                len(key_bytes), ctypes.cast(password, ctypes.c_void_p), ctypes.byref(item),
+            )
+        return status == 0
     except Exception:
         return False
+    finally:
+        if item is not None and item.value and core_foundation is not None:
+            try:
+                core_foundation.CFRelease.argtypes = [ctypes.c_void_p]
+                core_foundation.CFRelease(item)
+            except Exception:
+                pass
+        if password is not None:
+            try:
+                ctypes.memset(password, 0, ctypes.sizeof(password))
+            except Exception:
+                pass
 
 
 def delete_keychain_key(provider_name: str) -> bool:
@@ -236,6 +283,50 @@ def get_resolved_api_key(provider_name: str) -> Optional[str]:
     # Config file check
     cfg = load_ai_config()
     return cfg.get("providers", {}).get(provider_name, {}).get("api_key")
+
+
+def configure_provider_noninteractive(
+    provider_name: str,
+    *,
+    model: Optional[str] = None,
+    base_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    save_to_keychain: bool = False,
+) -> Dict[str, Any]:
+    """Configure one provider without putting credentials in argv or config files."""
+    definition = DEFAULT_PROVIDERS.get(provider_name)
+    if definition is None:
+        raise ValueError(f"Unknown AI provider: {provider_name}")
+
+    provider_type = definition.get("type", "openai_compatible")
+    if api_key and provider_type != "openai_compatible":
+        raise ValueError(f"{provider_name} does not use an API key")
+    if api_key and not save_to_keychain:
+        raise ValueError("A new API key can only be stored in macOS Keychain")
+    if api_key and not save_keychain_key(provider_name, api_key):
+        raise ValueError("Could not save the API key to macOS Keychain")
+    if provider_type == "openai_compatible" and not api_key and not get_resolved_api_key(provider_name):
+        raise ValueError(f"No API key is available for {provider_name}; supply one or configure its environment variable")
+
+    config = load_ai_config()
+    providers = config.setdefault("providers", {})
+    provider_config = providers.setdefault(provider_name, {})
+    provider_config.update({
+        "base_url": (base_url or definition.get("base_url", "")).strip(),
+        "model": (model or definition.get("default_model", "")).strip(),
+        "type": provider_type,
+    })
+    config["default_provider"] = provider_name
+    if not save_ai_config(config):
+        raise ValueError("Could not save AI provider settings")
+
+    return {
+        "ok": True,
+        "provider": provider_name,
+        "model": provider_config["model"],
+        "key_saved": bool(api_key),
+        "message": f"Configured {definition.get('name', provider_name)}",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -1001,10 +1092,33 @@ Examples:
     parser.add_argument("--preset2", help="Second preset to compare")
     parser.add_argument("--model", help="LLM model name")
     parser.add_argument("--provider", choices=list(DEFAULT_PROVIDERS.keys()), help="Force a specific LLM provider")
+    parser.add_argument("--base-url", help="Base URL for a custom OpenAI-compatible provider")
+    parser.add_argument("--api-key-stdin", action="store_true", help="Read an API key from stdin without placing it in argv")
+    parser.add_argument("--save-keychain", action="store_true", help="Save the stdin API key to macOS Keychain")
     parser.add_argument("--openvino-device", help="OpenVINO device to use (AUTO, CPU, GPU, NPU, USB)")
     parser.add_argument("--sort", help="Sort not applicable for AI commands")
     setup_completion(parser)
     args = parser.parse_args()
+
+    if args.action == "configure" and args.api_key_stdin:
+        api_key = sys.stdin.read().strip() or None
+        try:
+            if not args.provider:
+                raise ValueError("--provider is required for non-interactive configuration")
+            result = configure_provider_noninteractive(
+                args.provider,
+                model=args.model,
+                base_url=args.base_url,
+                api_key=api_key,
+                save_to_keychain=args.save_keychain,
+            )
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(2)
+        finally:
+            api_key = None
+        print(json.dumps(result) if args.json else result["message"])
+        return
 
     analyzer = AIAnalyzer(
         verbose=args.verbose,

@@ -46,7 +46,7 @@ from rich.text import Text
 
 from src.tui_manifest import CommandSpec, load_commands, load_labels, load_pages, load_templates
 from src.tui_pages.page import PAGE_CSS, PageView, RunFinished, RunStarted
-from src.tui_pages.components import OpenPage
+from src.tui_pages.components import OpenPage, SecureActionRequested
 from src.tui_pages.runtime import Executor, build_argv, executor_for, terminate_all
 from src.tui_pages.fallback import fallback_pages
 from src.tui_pages.shell import PAGE_ALIASES, SIDEBAR_CSS, Sidebar, nav_entries, nav_key
@@ -185,6 +185,7 @@ class CommandBroker:
     def __init__(self, line: str, needs_root: bool = False) -> None:
         self.line = line.strip()
         self.needs_root = needs_root
+        self.stdin_data: Optional[bytes] = None
         self.proc: Optional[subprocess.Popen] = None
 
     def argv(self) -> list[str]:
@@ -212,21 +213,31 @@ class CommandBroker:
             yield ("Empty command.", True, None, 0.0)
             return
         try:
+            stdin_pipe = self.stdin_data is not None
             self.proc = subprocess.Popen(
                 self.argv(),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE if stdin_pipe else subprocess.DEVNULL,
                 text=True,
                 bufsize=1,
                 env=self.env(),
                 cwd=str(REPO_ROOT),
             )
         except Exception as exc:  # pragma: no cover - defensive
+            self.stdin_data = None
             yield (f"Failed to spawn: {exc}", True, None, time.monotonic() - started)
             return
         proc = self.proc
         assert proc is not None and proc.stdout is not None
+        if stdin_pipe and proc.stdin is not None:
+            try:
+                proc.stdin.write((self.stdin_data or b"").decode("utf-8"))
+                proc.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+            finally:
+                self.stdin_data = None
         for raw in proc.stdout:
             output = raw.rstrip("\n")
             if "user canceled" in output.lower() or "user cancelled" in output.lower():
@@ -753,6 +764,49 @@ class MspTUI(App[None]):
     def on_open_page(self, message: OpenPage) -> None:
         self.switch_view_id(message.page_id)
 
+    def on_secure_action_requested(self, message: SecureActionRequested) -> None:
+        message.stop()
+        secret = message.secret
+        page = self._panes.get(self._current_id)
+        if not isinstance(page, PageView):
+            self._append_output("Open the AI screen to configure a provider.")
+            return
+        command = page.ctx.command_for(message.run_id)
+        if command is None or command.id != "ai.configure":
+            self._append_output("This secure configuration action is unavailable.")
+            return
+
+        argv = [*command.argv]
+        for name in ("provider", "model", "base_url"):
+            value = message.args.get(name)
+            if value:
+                option = "--base-url" if name == "base_url" else f"--{name}"
+                argv.extend((option, str(value)))
+        argv.append("--api-key-stdin")
+        if message.save_keychain:
+            argv.append("--save-keychain")
+        argv.append("--json")
+        line = shlex.join(argv)
+        targets = page.refreshable(message.run_id)
+
+        def decided(ok: Optional[bool]) -> None:
+            nonlocal secret
+            if not ok:
+                secret = ""
+                return
+            self.execute_commands(
+                [line], update_view=False,
+                on_complete=lambda _results: page.start(targets, force=True) if targets else page.rerender(),
+                stdin_data=(secret + "\n").encode("utf-8"),
+                secret_values=[secret] if secret else [],
+            )
+            secret = ""
+
+        detail = "This updates the selected provider settings. A new API key is sent to the local CLI through stdin."
+        if message.save_keychain and secret:
+            detail += " The key will be stored in macOS Keychain."
+        self.push_screen(ConfirmScreen(line, detail), decided)
+
     def on_run_started(self, message: RunStarted) -> None:
         self._append_output(f"$ {message.line}")
 
@@ -971,6 +1025,7 @@ class MspTUI(App[None]):
         chat_prompt: Optional[str] = None, on_complete: Optional[Any] = None,
         secret_values: Optional[list[str]] = None,
         needs_root: bool = False,
+        stdin_data: Optional[bytes] = None,
     ) -> None:
         if self._command_busy:
             self._append_output("A command is already running.")
@@ -996,11 +1051,14 @@ class MspTUI(App[None]):
 
         def worker() -> None:
             results: dict[str, tuple[int, list[str]]] = {}
+            stdin_payload = stdin_data
             for command in commands:
                 if self._stop_requested:
                     break
                 broker = CommandBroker(command)
                 broker.needs_root = needs_root
+                broker.stdin_data = stdin_payload
+                stdin_payload = None
                 self.current_broker = broker
                 self.call_from_thread(self._append_output, f"\n$ msp {safe_line(command)}")
                 lines: list[str] = []
@@ -1013,8 +1071,9 @@ class MspTUI(App[None]):
                         self.call_from_thread(self._record_command, safe_line(command), rc, elapsed)
                         self.current_broker = None
                     else:
-                        lines.append(output)
-                        self.call_from_thread(self._append_output, output)
+                        safe_output = safe_line(output)
+                        lines.append(safe_output)
+                        self.call_from_thread(self._append_output, safe_output)
             self.call_from_thread(self._commands_complete, results, update_view, target_view, chat_prompt)
             if on_complete is not None:
                 self.call_from_thread(on_complete, results)

@@ -464,13 +464,13 @@ Source: the iTerm2 audit (`docs/audits/2026-11-29-iterm2-security-audit.md`). Th
 
 **Exit criteria for §13:** the iTerm2 page toggles every setting, including the three-way one. Saving a preference needs no confirm. "Apply to iTerm2" runs after a confirm and succeeds (no `requires_approval`). `doctor fix` from the TUI succeeds the same way. `iterm2.status` is curated in `COVERAGE.md`. Tests cover safe_write running without a prompt, the token minted after a confirm (and not minted on cancel), and the Select picker.
 
-**Phase 3 continuation (2026-12-06):** askpass is implemented for TUI administrator actions, including existing firewall, process-termination, and startup elevation paths. Contextual controls were added for chain operations, dependency repair, evidence cleanup, and shell repair; coverage is 111/139 curated. Administrator badges and distinct destructive confirmations are in place. The full suite and static checks pass. See the linked audit for evidence and remaining work.
+**Phase 3 continuation (2026-12-06):** askpass is implemented for TUI administrator actions, including existing firewall, process-termination, and startup elevation paths. Contextual controls were added for chain operations, dependency repair, evidence cleanup, and shell repair; coverage is now 112/139 curated. Administrator badges and distinct destructive confirmations are in place. AI provider configuration now has a masked form and sends keys to the local CLI via stdin for Keychain storage. See the linked audit for verification and remaining work.
 
-The following commands remain fallback-only for specific reasons: `tcc.restore` is unsupported by the CLI; `remediate.approve` exposes its token in JSON and `remediate.apply` needs action-scoped approval tied to a plan; `ai.configure` requires a secure hidden-key/Keychain form; `startup.enable` duplicates the curated current-user LaunchAgent enable control; and `config.set` is already exposed in the global configuration modal. These are not complete curated placements and remain visible as Phase 3 follow-up.
+The following commands remain fallback-only for specific reasons: `tcc.restore` is unsupported by the CLI; `remediate.approve` exposes its token in JSON and `remediate.apply` needs action-scoped approval tied to a plan; `startup.enable` duplicates the curated current-user LaunchAgent enable control; and `config.set` is already exposed in the global configuration modal. The AI configure command has a curated secure provider form.
 
 ## Status and handoffs
 
-- Audit/status log: `docs/audits/2026-11-08-tui-v2.md` (append dated sections there). Latest: Phase 3 verification and confirmation polish (2026-12-06): full suite passes; secure AI configuration, token-safe remediation, and interactive authorization/mutation verification remain open.
+- Audit/status log: `docs/audits/2026-11-08-tui-v2.md` (append dated sections there). Latest: secure AI provider configuration (2026-12-06); token-safe remediation and interactive authorization/mutation verification remain open.
 - Phase 0 taxonomy validation: `docs/audits/2026-11-18-envelope-taxonomy-validation.md`.
 - Generated coverage: `src/tui_manifest/COVERAGE.md` (`scripts/coverage_report.py`).
 - iTerm2 preferences and the §13 deferrals: `docs/audits/2026-11-29-iterm2-security-audit.md`.

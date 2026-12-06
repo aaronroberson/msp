@@ -1749,6 +1749,30 @@
           ]
         },
         {
+          "name": "base_url",
+          "kind": "text",
+          "positional": false,
+          "option": "--base-url",
+          "required": false,
+          "help": "Base URL for a custom OpenAI-compatible provider"
+        },
+        {
+          "name": "api_key_stdin",
+          "kind": "flag",
+          "positional": false,
+          "option": "--api-key-stdin",
+          "required": false,
+          "help": "Read an API key from stdin without placing it in argv"
+        },
+        {
+          "name": "save_keychain",
+          "kind": "flag",
+          "positional": false,
+          "option": "--save-keychain",
+          "required": false,
+          "help": "Save the stdin API key to macOS Keychain"
+        },
+        {
           "name": "openvino_device",
           "kind": "text",
           "positional": false,

@@ -1271,8 +1271,14 @@ emits = "Result"
 encoding = "exit"
 risk = "confirm"
 needs_root = false
-interactive = true
-notes = "TTY-only setup flow; the TUI uses its own form"
+notes = "New API keys travel over stdin and are stored only in macOS Keychain"
+args = [
+  { name = "provider", kind = "choice", option = "--provider", required = true, choices = ["apfel", "custom", "deepseek", "groq", "ollama", "openai", "openrouter", "openvino", "together"] },
+  { name = "model", kind = "text", option = "--model" },
+  { name = "base_url", kind = "text", option = "--base-url" },
+  { name = "api_key_stdin", kind = "flag", option = "--api-key-stdin" },
+  { name = "save_keychain", kind = "flag", option = "--save-keychain" },
+]
 
 [[command]]
 id = "ai.providers"

@@ -106,6 +106,15 @@ class ActionRequested(Message):
         self.run_id, self.args = run_id, args
 
 
+class SecureActionRequested(Message):
+    """A secure form submits a command plus input that must travel over stdin."""
+
+    def __init__(self, run_id: str, args: Dict[str, Any], secret: str, *, save_keychain: bool) -> None:
+        super().__init__()
+        self.run_id, self.args, self.secret = run_id, args, secret
+        self.save_keychain = save_keychain
+
+
 class RowSelected(Message):
     def __init__(self, slot_key: str, row: Dict[str, Any]) -> None:
         super().__init__()
@@ -670,6 +679,64 @@ class ActionForm(SlotComponent):
         self.post_message(ActionRequested(self.run_id, args))
 
 
+class AIConfigureForm(SlotComponent):
+    """Configure an AI provider with a masked key sent to the CLI over stdin."""
+
+    def __init__(self, slot: SlotSpec, ctx: PageContext, **kw: Any) -> None:
+        super().__init__(slot, ctx, **kw)
+        self.loaded = True
+        self.run_id = slot.actions[0] if slot.actions else ""
+
+    def compose(self) -> ComposeResult:
+        from textual.widgets import Checkbox, Select
+
+        command = self.ctx.command_for(self.run_id)
+        with Horizontal(classes="action-heading"):
+            yield Label(self.title or "AI PROVIDER", markup=False, classes="eyebrow")
+        if command is None:
+            yield Static("No configuration command is available.", markup=False, classes="empty-note")
+            return
+        providers = next((arg.choices for arg in command.args if arg.name == "provider"), [])
+        key = self._dom_key()
+        yield Select([(provider, provider) for provider in providers], id=f"form-{key}-provider", prompt="Provider")
+        yield Input(placeholder="Model (uses the provider default when blank)", id=f"form-{key}-model")
+        yield Input(placeholder="Custom endpoint URL (optional)", id=f"form-{key}-base-url")
+        yield Input(placeholder="API key (optional)", id=f"form-{key}-api-key", password=True)
+        yield Checkbox("Save a new key in macOS Keychain", id=f"form-{key}-save-keychain", value=True)
+        yield Static("Keys go to the local CLI over stdin and are never included in command text or logs.",
+                     markup=False, classes="empty-note")
+        yield Button(self.slot.props.get("submit", "Configure provider"),
+                     id=f"submit-{key}", classes="form-submit", variant="primary")
+        yield Static("", markup=False, classes="form-error empty-note")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        from textual.widgets import Checkbox, Select
+
+        if event.button.id != f"submit-{self._dom_key()}":
+            return
+        event.stop()
+        provider = self.query_one(f"#form-{self._dom_key()}-provider", Select).value
+        key_input = self.query_one(f"#form-{self._dom_key()}-api-key", Input)
+        secret = key_input.value.strip()
+        save_keychain = self.query_one(f"#form-{self._dom_key()}-save-keychain", Checkbox).value
+        error = self.query_one(".form-error", Static)
+        if provider == Select.BLANK:
+            error.update("Choose a provider.")
+            return
+        if secret and not save_keychain:
+            error.update("A new API key must be stored in macOS Keychain to persist safely.")
+            return
+
+        args: Dict[str, Any] = {"provider": str(provider)}
+        for name in ("model", "base-url"):
+            value = self.query_one(f"#form-{self._dom_key()}-{name}", Input).value.strip()
+            if value:
+                args["base_url" if name == "base-url" else name] = value
+        error.update("")
+        key_input.value = ""
+        self.post_message(SecureActionRequested(self.run_id, args, secret, save_keychain=bool(save_keychain)))
+
+
 def _report_lines(ctx: PageContext, slot: SlotSpec, value: Any, depth: int = 0) -> List[str]:
     """Readable key/value lines for a record: nested records indent, lists summarise."""
     lines: List[str] = []
@@ -732,5 +799,5 @@ class ReportView(SlotComponent):
 COMPONENTS = {
     cls.__name__: cls
     for cls in (NoticeBanner, StatusStrip, KPICell, SeverityChips, SettingsPanel, RecordTable,
-                FindingList, DefinitionCatalog, RecordInspector, ActionForm, ReportView)
+                FindingList, DefinitionCatalog, RecordInspector, ActionForm, AIConfigureForm, ReportView)
 }

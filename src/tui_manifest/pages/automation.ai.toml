@@ -14,6 +14,11 @@ id = "providers"
 command = "ai.providers"
 
 [[runs]]
+id = "configure"
+command = "ai.configure"
+refreshes = ["providers"]
+
+[[runs]]
 id = "devices"
 command = "ai.devices"
 
@@ -98,6 +103,15 @@ order = 7
 run = "analyze"
 component = "ReportView"
 props = { title = "Analysis of a results file", text_field = "response", empty = "Point at a JSON results file on the right." }
+
+[[slots]]
+region = "workspace.aside"
+order = 0
+component = "AIConfigureForm"
+actions = ["configure"]
+[slots.props]
+title = "Provider setup"
+submit = "Configure provider"
 
 [[slots]]
 region = "workspace.aside"

@@ -1,4 +1,5 @@
 import json
+import io
 import os
 import tempfile
 import unittest
@@ -33,6 +34,56 @@ class AIBYOKTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             with mock.patch("src.ai.get_keychain_key", return_value="keychain-key-456"):
                 self.assertEqual(ai.get_resolved_api_key("groq"), "keychain-key-456")
+
+    def test_noninteractive_configuration_keeps_key_out_of_config(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_dir = Path(temp_dir) / ".msp"
+            config_file = config_dir / "ai_config.json"
+            with mock.patch("src.ai.CONFIG_DIR", config_dir), mock.patch(
+                "src.ai.AI_CONFIG_FILE", config_file
+            ), mock.patch("src.ai.save_keychain_key", return_value=True) as save_key, mock.patch(
+                "src.ai.get_resolved_api_key", return_value=None
+            ):
+                result = ai.configure_provider_noninteractive(
+                    "groq", model="llama-custom", api_key="secret-token", save_to_keychain=True
+                )
+                saved = json.loads(config_file.read_text())
+                config_text = config_file.read_text()
+
+        save_key.assert_called_once_with("groq", "secret-token")
+        self.assertEqual(result["provider"], "groq")
+        self.assertNotIn("secret-token", config_text)
+        self.assertNotIn("api_key", saved["providers"]["groq"])
+
+    def test_noninteractive_configuration_rejects_key_without_keychain(self):
+        with mock.patch("src.ai.save_keychain_key") as save_key:
+            with self.assertRaisesRegex(ValueError, "only be stored in macOS Keychain"):
+                ai.configure_provider_noninteractive("groq", api_key="secret-token")
+        save_key.assert_not_called()
+
+    def test_configure_cli_reads_key_from_stdin_and_emits_safe_json(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_dir = Path(temp_dir) / ".msp"
+            config_file = config_dir / "ai_config.json"
+            stdout = io.StringIO()
+            with mock.patch("sys.argv", [
+                "msp", "configure", "--provider", "groq", "--model", "llama-custom",
+                "--api-key-stdin", "--save-keychain", "--json",
+            ]), mock.patch("sys.stdin", io.StringIO("secret-token\n")), mock.patch(
+                "sys.stdout", stdout
+            ), mock.patch("src.ai.CONFIG_DIR", config_dir), mock.patch(
+                "src.ai.AI_CONFIG_FILE", config_file
+            ), mock.patch("src.ai.save_keychain_key", return_value=True) as save_key, mock.patch(
+                "src.ai.get_resolved_api_key", return_value=None
+            ):
+                ai.main()
+                result = json.loads(stdout.getvalue())
+                config_text = config_file.read_text()
+
+        save_key.assert_called_once_with("groq", "secret-token")
+        self.assertTrue(result["ok"])
+        self.assertNotIn("secret-token", stdout.getvalue())
+        self.assertNotIn("secret-token", config_text)
 
     def test_http_chat_completion_success(self):
         fake_resp = json.dumps({

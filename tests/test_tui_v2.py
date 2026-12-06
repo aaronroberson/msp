@@ -41,6 +41,48 @@ def test_command_broker_argv_and_env():
     assert broker.env()["PYTHONPATH"].split(os.pathsep)[0] == str(REPO_ROOT)
 
 
+def test_command_broker_sends_secret_over_stdin_without_adding_it_to_argv(monkeypatch):
+    class CapturingInput:
+        def __init__(self):
+            self.value = ""
+            self.closed = False
+
+        def write(self, value):
+            self.value += value
+
+        def close(self):
+            self.closed = True
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdin = CapturingInput()
+            self.stdout = ["configured\n"]
+
+        def wait(self):
+            return 0
+
+    process = FakeProcess()
+    captured = {}
+
+    def fake_popen(argv, **kwargs):
+        captured["argv"] = argv
+        captured["kwargs"] = kwargs
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    broker = CommandBroker("ai configure --provider groq --api-key-stdin")
+    broker.stdin_data = b"secret-token\n"
+
+    output = list(broker.run())
+
+    assert captured["kwargs"]["stdin"] == subprocess.PIPE
+    assert "secret-token" not in captured["argv"]
+    assert process.stdin.value == "secret-token\n"
+    assert process.stdin.closed
+    assert broker.stdin_data is None
+    assert output[0][0] == "configured"
+
+
 def test_privileged_command_broker_uses_askpass(monkeypatch):
     monkeypatch.setattr("src.tui_v2.os.geteuid", lambda: 501)
     broker = CommandBroker("firewall set --option enabled --value on", needs_root=True)
@@ -498,12 +540,17 @@ def test_every_command_is_reachable_and_fallback_pages_render_every_output(monke
             assert failures == []
             # a mutation on a fallback page confirms before anything runs
             page_id, run = next((pid, r) for pid, spec in generated.items() for r in spec.runs
-                                if commands[r.command].risk != "read" and not commands[r.command].args)
+                                if commands[r.command].risk != "read")
             app.switch_view_id(page_id)
             await pilot.pause(0.1)
-            app._panes[page_id].request(run.id, {})
+            command = commands[run.command]
+            values = {}
+            for arg in command.args:
+                if arg.required:
+                    values[arg.name] = arg.choices[0] if arg.choices else ("1" if arg.kind == "int" else "test")
+            app._panes[page_id].request(run.id, values)
             await pilot.pause(0.1)
-            expected = " ".join(commands[run.command].argv)
+            expected = " ".join(command.argv)
             assert expected in str(app.screen.query_one("#confirm-command").render())
             await pilot.press("escape")
             assert lines == []
