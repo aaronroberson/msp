@@ -27,7 +27,7 @@ regions = ["header", "notice", "strip", "workspace.main", "workspace.aside", "do
 
 [template.compare]
 layout = "split"
-regions = ["header", "notice", "strip", "workspace.main", "workspace.aside"]
+regions = ["header", "notice", "strip", "workspace.main", "workspace.aside", "dock"]
 
 [template.pipeline]
 layout = "split"

@@ -49,6 +49,11 @@ command = "chain.run"
 trigger = "on_action"
 args = { name = "{row.name}" }
 
+[[runs]]
+id = "watch"
+command = "chain.watch"
+trigger = "manual"
+
 [[slots]]
 region = "workspace.main"
 order = 1
@@ -103,3 +108,21 @@ fields = ["name", "prompt"]
 required = ["name"]
 submit = "Run chain"
 placeholders = { name = "Select a chain", prompt = "Optional instructions" }
+
+[[slots]]
+region = "workspace.aside"
+order = 5
+component = "ActionForm"
+actions = ["watch"]
+[slots.props]
+title = "Watch a chain"
+fields = ["name", "interval"]
+required = ["name"]
+submit = "Start watch"
+
+[[slots]]
+region = "dock"
+order = 1
+run = "watch"
+component = "LiveStream"
+props = { title = "Chain activity", empty = "Choose a chain to start watching.", hide_run_button = true }

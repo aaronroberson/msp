@@ -8,9 +8,33 @@ title = "Traffic"
 order = 2
 template = "explorer"
 
+[[tabs]]
+id = "summary"
+title = "Summary"
+
+[[tabs]]
+id = "stream"
+title = "Live stream"
+
+[[tabs]]
+id = "capture"
+title = "Capture"
+
 [[runs]]
 id = "summary"
 command = "traffic.summary"
+trigger = "on_view:summary"
+
+[[runs]]
+id = "stream"
+command = "traffic.stream"
+trigger = "manual"
+args = { duration = 30 }
+
+[[runs]]
+id = "capture"
+command = "traffic.capture"
+trigger = "manual"
 
 [[slots]]
 region = "strip"
@@ -18,6 +42,7 @@ order = 1
 run = "summary"
 select = "sum([].total)"
 component = "KPICell"
+tab = "summary"
 props = { title = "Total bytes" }
 
 [[slots]]
@@ -25,6 +50,7 @@ region = "workspace.main"
 order = 1
 run = "summary"
 component = "RecordTable"
+tab = "summary"
 [slots.props]
 title = "Traffic by process"
 columns = ["process", "bytes_in", "bytes_out", "total"]
@@ -37,4 +63,21 @@ region = "workspace.aside"
 order = 1
 follows = "workspace.main#1"
 component = "RecordInspector"
+tab = "summary"
 props = { title = "Process", empty = "Select a process." }
+
+[[slots]]
+region = "dock"
+order = 1
+run = "stream"
+component = "LiveStream"
+tab = "stream"
+props = { title = "Traffic stream", empty = "Start a live traffic stream." }
+
+[[slots]]
+region = "dock"
+order = 2
+run = "capture"
+component = "LiveStream"
+tab = "capture"
+props = { title = "Packet capture", empty = "Start a packet capture. Administrator authorization is required." }

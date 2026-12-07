@@ -45,7 +45,7 @@ from textual.widgets import (
 from rich.text import Text
 
 from src.tui_manifest import CommandSpec, load_commands, load_labels, load_pages, load_templates
-from src.tui_pages.page import PAGE_CSS, PageView, RunFinished, RunStarted
+from src.tui_pages.page import PAGE_CSS, PageView, RunFinished, RunOutput, RunStarted
 from src.tui_pages.components import OpenPage, RemediationReviewRequested, SecureActionRequested
 from src.tui_pages.runtime import Executor, build_argv, executor_for, terminate_all
 from src.tui_pages.fallback import fallback_pages
@@ -714,7 +714,7 @@ class MspTUI(App[None]):
             with Vertical(id="log-rail"):
                 with Vertical(id="execution-log-view"):
                     yield Label("$ msp · waiting for command", id="command-head", markup=False)
-                    yield RichLog(id="command-log", markup=False, wrap=True, highlight=False)
+                    yield RichLog(id="command-log", markup=False, wrap=True, highlight=False, max_lines=5000)
                 with Vertical(id="chat-ask-view"):
                     yield Label("CHAT / ASK", classes="eyebrow")
                     yield RichLog(id="chat-log", markup=False, wrap=True, highlight=False)
@@ -754,6 +754,8 @@ class MspTUI(App[None]):
             self._panes[view_id] = pane
             self.query_one("#page", Vertical).mount(pane)
         for other_id, other_pane in self._panes.items():
+            if other_id != view_id and isinstance(other_pane, PageView):
+                other_pane.stop_streams()
             other_pane.display = other_id == view_id
         self._current_id = view_id
         active_title = page.page.title if page else "Commands"
@@ -1039,6 +1041,9 @@ class MspTUI(App[None]):
 
     def on_run_started(self, message: RunStarted) -> None:
         self._append_output(f"$ {message.line}")
+
+    def on_run_output(self, message: RunOutput) -> None:
+        self._append_output(message.line)
 
     def on_run_finished(self, message: RunFinished) -> None:
         result = message.result

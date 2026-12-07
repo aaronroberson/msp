@@ -52,6 +52,11 @@ id = "suggest"
 command = "ai.suggest"
 trigger = "on_action"
 
+[[runs]]
+id = "watch"
+command = "ai.watch"
+trigger = "manual"
+
 [[slots]]
 region = "workspace.main"
 order = 1
@@ -190,3 +195,10 @@ order = 7
 run = "devices"
 component = "ReportView"
 props = { title = "Local accelerators" }
+
+[[slots]]
+region = "dock"
+order = 1
+run = "watch"
+component = "LiveStream"
+props = { title = "AI activity", empty = "Start to watch AI and automation activity." }

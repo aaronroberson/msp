@@ -36,6 +36,12 @@ class RunStarted(Message):
         self.page_id, self.run_id, self.line = page_id, run_id, line
 
 
+class RunOutput(Message):
+    def __init__(self, page_id: str, run_id: str, line: str) -> None:
+        super().__init__()
+        self.page_id, self.run_id, self.line = page_id, run_id, line
+
+
 class RunFinished(Message):
     def __init__(self, page_id: str, result: RunResult) -> None:
         super().__init__()
@@ -56,7 +62,7 @@ class PageView(VerticalScroll):
         super().__init__(id=kw.pop("id", f"page-{page.page.id.replace('.', '-')}"), classes="manifest-page", **kw)
         self.page, self.template = page, template
         self.ctx = PageContext(page, commands, labels)
-        self.scheduler = RunScheduler(page, commands, executor)
+        self.scheduler = RunScheduler(page, commands, executor, stream_output=self._stream_output)
         self.slots: Dict[str, SlotComponent] = {}
         self.pending: set = set()
         # Set by the shell to execute actions (confirm → run → refreshes).
@@ -75,7 +81,7 @@ class PageView(VerticalScroll):
         run = self.ctx.runs.get(slot.run or "")
         if run and (run.trigger in ("manual", "on_action") or run.trigger.startswith("on_select:")):
             widget.idle_text = slot.props.get("empty", "Not run yet.")   # runs only when asked
-        if run and run.id in self._slot_runs:
+        if run and run.id in self._slot_runs and not slot.props.get("hide_run_button"):
             widget.run_button = self._run_label(run.id)                  # run it from its own panel
         tab = self.page.slot_tab(slot)
         widget.display = tab is None or tab == self.tab
@@ -118,6 +124,10 @@ class PageView(VerticalScroll):
                     with Vertical(classes="aside"):
                         for slot in by_region["workspace.aside"]:
                             yield self._component(slot)
+        if by_region.get("dock"):
+            with Vertical(classes="dock-region"):
+                for slot in by_region["dock"]:
+                    yield self._component(slot)
         preview = Static("", id="action-preview", markup=False, classes="preview")
         preview.display = False
         yield preview
@@ -131,7 +141,8 @@ class PageView(VerticalScroll):
     def _run_label(self, run_id: str, header: bool = False) -> str:
         # ⏱ slow · ↗ sends network traffic or data to an AI provider (asks first)
         command = self.scheduler.command(run_id)
-        name = f"Run {' '.join(command.argv)}" if header else "Run"
+        action = "Start" if command.encoding == "lines" else "Run"
+        name = f"{action} {' '.join(command.argv)}" if header else action
         return name + (" ⏱" if command.long_running else "") + (" ↗" if self.scheduler.outbound(run_id) else "")
 
     # -- runs ----------------------------------------------------------
@@ -148,6 +159,9 @@ class PageView(VerticalScroll):
 
     def show_tab(self, tab_id: str) -> None:
         """Switch view tab: show its slots, run its reads the first time it is shown."""
+        previous_tab = self.tab
+        if previous_tab and previous_tab != tab_id:
+            self.stop_streams(tab=previous_tab)
         self.tab = tab_id
         for button in self.query(".view-tab"):
             button.set_class(button.id == f"tab-{tab_id}", "-active")
@@ -155,6 +169,21 @@ class PageView(VerticalScroll):
             tab = self.page.slot_tab(slot)
             self.slots[f"{slot.region}#{slot.order}"].display = tab is None or tab == tab_id
         self.start(self._tab_runs())
+
+    def stop_streams(self, tab: Optional[str] = None) -> None:
+        """Stop active stream commands when their view is left or the page is hidden."""
+        from .components import LiveStream
+        from .runtime import stop_run
+
+        for run_id in list(self.pending):
+            if self.scheduler.command(run_id).encoding != "lines" or (tab and self._run_tab(run_id) != tab):
+                continue
+            if stop_run(run_id):
+                for slot in self.page.slots:
+                    if slot.run == run_id:
+                        widget = self.slots.get(f"{slot.region}#{slot.order}")
+                        if isinstance(widget, LiveStream):
+                            widget.set_status("Stopping…")
 
     def start(self, run_ids: List[str], *, force: bool = False, args: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
         # never duplicate an in-flight run; a cached run is only re-run when forced (the
@@ -185,6 +214,32 @@ class PageView(VerticalScroll):
     def _started(self, run_id: str) -> None:
         line = "msp " + " ".join(self.scheduler.command(run_id).argv)
         self.post_message(RunStarted(self.page.page.id, run_id, line))
+        from .components import LiveStream
+
+        for slot in self.page.slots:
+            if slot.run == run_id:
+                widget = self.slots.get(f"{slot.region}#{slot.order}")
+                if isinstance(widget, LiveStream):
+                    widget.set_running(True)
+
+    def _stream_output(self, run_id: str, line: str) -> None:
+        try:
+            self.app.call_from_thread(self._deliver_stream_output, run_id, line)
+        except Exception:
+            pass
+
+    def _deliver_stream_output(self, run_id: str, line: str) -> None:
+        self._append_stream_line(run_id, line)
+        self.post_message(RunOutput(self.page.page.id, run_id, line))
+
+    def _append_stream_line(self, run_id: str, line: str) -> None:
+        from .components import LiveStream
+
+        for slot in self.page.slots:
+            if slot.run == run_id:
+                widget = self.slots.get(f"{slot.region}#{slot.order}")
+                if isinstance(widget, LiveStream):
+                    widget.append_line(line)
 
     def _render_run(self, result: RunResult) -> None:
         for slot in self.page.slots:
@@ -201,6 +256,14 @@ class PageView(VerticalScroll):
     def _deliver(self, result: RunResult) -> None:
         self.pending.discard(result.run_id)
         self._render_run(result)
+        from .components import LiveStream
+
+        for slot in self.page.slots:
+            if slot.run == result.run_id:
+                widget = self.slots.get(f"{slot.region}#{slot.order}")
+                if isinstance(widget, LiveStream):
+                    widget.set_running(False)
+                    widget.set_status("Stopped" if result.returncode is not None and result.returncode < 0 else "Finished")
         self.post_message(RunFinished(self.page.page.id, result))
         # A read run that refreshes others (a scan rewrites the saved results
         # `doctor` reads) re-runs them; mutations' refreshes are the shell's job.
@@ -274,6 +337,19 @@ class PageView(VerticalScroll):
         if button_id == "page-refresh":
             event.stop()
             self.refresh_page()
+        elif button_id.startswith("stop-"):
+            event.stop()
+            from .runtime import stop_run
+
+            run_id = button_id.removeprefix("stop-")
+            if stop_run(run_id):
+                from .components import LiveStream
+
+                for slot in self.page.slots:
+                    if slot.run == run_id:
+                        widget = self.slots.get(f"{slot.region}#{slot.order}")
+                        if isinstance(widget, LiveStream):
+                            widget.set_status("Stopping…")
         elif button_id.startswith("tab-"):
             event.stop()
             self.show_tab(button_id.removeprefix("tab-"))
@@ -350,6 +426,12 @@ PAGE_CSS = """
 .view-tab.-active { background: #1F2B3A; color: #58A6FF; text-style: bold; border: none; }
 .report-body { height: auto; }
 .report-text { color: #C9D1D9; }
+.dock-region { height: 16; min-height: 10; border-top: solid #30363D; margin-top: 1; padding-top: 1; }
+.dock-region > .slot { height: 1fr; min-height: 8; }
+.stream-controls { height: 3; align: left middle; }
+.stream-status { width: 1fr; color: #8B949E; }
+.stream-output { height: 1fr; min-height: 5; border: solid #30363D; background: #0D1117; padding: 0 1; }
+.stop-stream { min-width: 10; }
 #page-notices { height: auto; }
 .notice { background: #2D1416; color: #F85149; padding: 0 1; margin-bottom: 1; height: auto; }
 .progress { background: #161B22; color: #58A6FF; padding: 0 1; margin-bottom: 1; height: auto; }

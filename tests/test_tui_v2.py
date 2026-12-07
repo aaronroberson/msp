@@ -384,6 +384,112 @@ def test_iterm2_reset_restores_selected_preference_and_refreshes_status(monkeypa
     asyncio.run(exercise())
 
 
+def test_live_stream_page_start_shows_output_in_the_dock():
+    from src.tui_pages.runtime import RunResult, run_replay
+
+    executed = []
+
+    def executor(run_id, command, args):
+        executed.append(run_id)
+        if run_id == "top":
+            return RunResult(run_id, command, data=["sample network event"], argv=["net", "top"], returncode=0)
+        return run_replay(run_id, command, args)
+
+    async def exercise():
+        app = MspTUI(executor=executor)
+        async with app.run_test(size=(160, 45)) as pilot:
+            await pilot.pause(0.2)
+            await app.workers.wait_for_complete()
+            app.switch_view_id("monitoring.network")
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.2)
+            page = app.query_one("#page-monitoring-network")
+            assert [tab.id for tab in page.page.tabs] == ["listening", "established", "neighbours", "activity"]
+            page.query_one("#tab-activity", Button).press()
+            await pilot.pause(0.1)
+            page.query_one("#run-top", Button).press()
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.2)
+            stream = page.slots["dock#1"]
+            assert stream.data == ["sample network event"]
+            assert executed[-1] == "top"
+
+    asyncio.run(exercise())
+
+
+def test_live_stream_runner_delivers_lines_and_stops_its_process_group(monkeypatch, tmp_path):
+    import threading
+
+    from src.tui_manifest import load_commands
+    import src.tui_pages.runtime as runtime
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "main.py").write_text("import time\nprint('first event', flush=True)\ntime.sleep(60)\n")
+    monkeypatch.setattr(runtime, "REPO", tmp_path)
+    command = load_commands()["fswatch.watch"]
+    seen = []
+    first_line = threading.Event()
+    result = []
+
+    def on_line(line):
+        seen.append(line)
+        first_line.set()
+
+    worker = threading.Thread(
+        target=lambda: result.append(runtime.run_live("watch-test", command, {}, on_line=on_line)),
+        daemon=True,
+    )
+    worker.start()
+    assert first_line.wait(5), "stream did not deliver its first line"
+    assert runtime.stop_run("watch-test")
+    worker.join(5)
+    assert not worker.is_alive(), "stopped stream process did not exit"
+    assert seen == ["first event"]
+    assert result[0].data == [{"text": "first event"}]
+    assert result[0].returncode is not None and result[0].returncode < 0
+    assert "watch-test" not in runtime._RUNNING_BY_ID
+
+
+def test_live_stream_dock_stops_process_on_button_and_keeps_tail(monkeypatch, tmp_path):
+    import src.tui_pages.runtime as runtime
+    from src.tui_pages.page import PageView
+    from src.tui_pages.preview import PagePreviewApp
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "main.py").write_text(
+        "import sys, time\n"
+        "if 'top' in sys.argv:\n"
+        " print('live event', flush=True)\n"
+        " time.sleep(60)\n"
+        "else:\n"
+        " print('[]', flush=True)\n"
+    )
+    monkeypatch.setattr(runtime, "REPO", tmp_path)
+
+    async def exercise():
+        app = PagePreviewApp("monitoring.network", executor=runtime.run_live)
+        async with app.run_test(size=(160, 45)) as pilot:
+            await pilot.pause(0.2)
+            await app.workers.wait_for_complete()
+            page = app.query_one(PageView)
+            page.show_tab("activity")
+            await pilot.pause(0.2)
+            page.query_one("#run-top", Button).press()
+            await pilot.pause(0.3)
+            stream = page.slots["dock#1"]
+            assert stream.data == ["live event"]
+            page.query_one("#stop-top", Button).press()
+            await app.workers.wait_for_complete()
+            await pilot.pause(0.2)
+            assert not runtime._RUNNING
+            assert "top" not in runtime._RUNNING_BY_ID
+            assert stream.data == [{"text": "live event"}]
+
+    asyncio.run(exercise())
+
+
 def test_confirmed_iterm2_apply_uses_token_without_logging_it(monkeypatch):
     import src.gate as gate
     import src.tui_v2 as tui_v2

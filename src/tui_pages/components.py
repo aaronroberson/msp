@@ -443,6 +443,16 @@ class RecordTable(SlotComponent):
             self.post_message(RowSelected(self.slot_key, self._shown[int(event.row_key.value)]))
 
 
+class DiffView(RecordTable):
+    """Before/current comparison table for the manifest's ``Diff`` envelope."""
+
+    def _rows(self) -> List[Dict[str, Any]]:
+        rows = super()._rows()
+        if rows and "snapshot_value" in rows[0] and "current_value" in rows[0]:
+            return sorted(rows, key=lambda row: (row.get("section", ""), row.get("setting", "")))
+        return rows
+
+
 def _cell(ctx: PageContext, value: Any, width: int = 60) -> Text:
     """A table cell as plain Text: CLI data (paths, command lines) may contain
     ``[/...]``, which DataTable would otherwise parse as markup and crash on."""
@@ -845,9 +855,86 @@ class ReportView(SlotComponent):
                 yield Static(Text(str(data)), classes="report-text")
 
 
+class LiveStream(SlotComponent):
+    """Bounded live output for one long-running CLI command."""
+
+    MAX_LINES = 500
+
+    def __init__(self, slot: SlotSpec, ctx: PageContext, **kw: Any) -> None:
+        super().__init__(slot, ctx, **kw)
+        self.data = []
+        self.running = False
+        self.status = "Ready"
+        self.stream_log_id = f"stream-log-{self._dom_key()}"
+        self.stream_status_id = f"stream-status-{self._dom_key()}"
+        self.stop_button_id = f"stop-{slot.run or self._dom_key()}"
+
+    def compose(self) -> ComposeResult:
+        from textual.widgets import RichLog
+
+        yield from self.heading()
+        with Horizontal(classes="stream-controls"):
+            yield Label(self.status, id=self.stream_status_id, markup=False, classes="stream-status")
+            yield Button("Stop", id=self.stop_button_id, classes="quiet-action stop-stream", disabled=not self.running)
+        yield RichLog(id=self.stream_log_id, max_lines=self.MAX_LINES, markup=False, wrap=True, classes="stream-output")
+
+    def on_mount(self) -> None:
+        from rich.text import Text
+        from textual.widgets import RichLog
+
+        log = self.query_one(f"#{self.stream_log_id}", RichLog)
+        if self.data:
+            for line in self.data[-self.MAX_LINES :]:
+                log.write(Text(self._line_text(line)))
+        elif self.idle_text:
+            log.write(Text(self.idle_text, style="dim"))
+
+    def append_line(self, line: str) -> None:
+        from rich.text import Text
+        from textual.widgets import RichLog
+
+        self.data.append(line)
+        del self.data[:-self.MAX_LINES]
+        try:
+            self.query_one(f"#{self.stream_log_id}", RichLog).write(Text(line))
+        except Exception:
+            self.refresh(recompose=True)
+
+    @staticmethod
+    def _line_text(line: Any) -> str:
+        return str(line.get("text", "") if isinstance(line, dict) else line)
+
+    def set_running(self, running: bool) -> None:
+        self.running = running
+        if running:
+            self.data = []
+            self.status = "Running"
+            from textual.widgets import RichLog
+
+            try:
+                self.query_one(f"#{self.stream_log_id}", RichLog).clear()
+            except Exception:
+                pass
+        self._refresh_status()
+
+    def set_status(self, status: str) -> None:
+        self.status = status
+        self._refresh_status()
+
+    def _refresh_status(self) -> None:
+        from textual.widgets import Button, Label
+
+        try:
+            self.query_one(f"#{self.stream_status_id}", Label).update(self.status)
+            self.query_one(f"#{self.stop_button_id}", Button).disabled = not self.running
+        except Exception:
+            self.refresh(recompose=True)
+
+
 COMPONENTS = {
     cls.__name__: cls
     for cls in (NoticeBanner, StatusStrip, KPICell, SeverityChips, SettingsPanel, RecordTable,
                 FindingList, DefinitionCatalog, RecordInspector, ActionForm, AIConfigureForm,
+                DiffView, LiveStream,
                 RemediationReviewForm, ReportView)
 }

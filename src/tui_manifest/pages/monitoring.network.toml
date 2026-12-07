@@ -23,6 +23,10 @@ title = "Established"
 id = "neighbours"
 title = "Neighbours"
 
+[[tabs]]
+id = "activity"
+title = "Activity"
+
 [[runs]]
 id = "listening"
 command = "net.list"
@@ -73,6 +77,11 @@ args = { pid = "{row.pid}", signal = "KILL", yes = true }
 id = "lookup"
 command = "net.lookup"
 trigger = "on_action"
+
+[[runs]]
+id = "top"
+command = "net.top"
+trigger = "manual"
 
 [[slots]]
 region = "strip"
@@ -178,3 +187,11 @@ title = "Answers"
 columns = ["text"]
 labels = { text = "Answer" }
 empty = "Enter a host name above."
+
+[[slots]]
+region = "dock"
+order = 1
+run = "top"
+component = "LiveStream"
+tab = "activity"
+props = { title = "Network activity", empty = "Start to monitor active network use." }

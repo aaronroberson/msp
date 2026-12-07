@@ -14,6 +14,7 @@ Invariants
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -41,6 +42,8 @@ class RunResult:
 
 
 Executor = Callable[[str, CommandSpec, Dict[str, Any]], RunResult]
+StreamOutput = Callable[[str, str], None]
+STREAM_TAIL_LINES = 500
 
 
 def build_argv(command: CommandSpec, args: Dict[str, Any]) -> List[str]:
@@ -91,6 +94,7 @@ def run_replay(run_id: str, command: CommandSpec, args: Optional[Dict[str, Any]]
 
 _RUNNING: "set[subprocess.Popen]" = set()
 _RUNNING_LOCK = threading.Lock()
+_RUNNING_BY_ID: Dict[str, subprocess.Popen] = {}
 
 
 def terminate_all() -> int:
@@ -98,10 +102,7 @@ def terminate_all() -> int:
     with _RUNNING_LOCK:
         procs = list(_RUNNING)
     for proc in procs:
-        try:
-            proc.terminate()
-        except OSError:
-            pass
+        _terminate_child(proc)
     deadline = time.monotonic() + 2
     for proc in procs:
         try:
@@ -111,37 +112,76 @@ def terminate_all() -> int:
     return len(procs)
 
 
-def run_live(run_id: str, command: CommandSpec, args: Optional[Dict[str, Any]] = None, *, timeout: int = 300) -> RunResult:
+def run_live(
+    run_id: str,
+    command: CommandSpec,
+    args: Optional[Dict[str, Any]] = None,
+    *,
+    timeout: int = 300,
+    on_line: Optional[Callable[[str], None]] = None,
+) -> RunResult:
     """Run the CLI once and validate its output against the command's contract.
 
     The child is tracked so ``terminate_all`` can stop it when the app quits;
     otherwise a slow scan keeps the process alive after the TUI has closed."""
     tokens = build_argv(command, args or {})
-    argv = [sys.executable, str(REPO / "src" / "main.py"), "--json", *tokens]
+    argv = [sys.executable, "-u", str(REPO / "src" / "main.py"), "--json", *tokens]
+    env = os.environ.copy()
+    if command.needs_root and os.name == "posix" and os.geteuid() != 0:
+        argv = ["/usr/bin/sudo", "-A", "--", *argv]
+        env["SUDO_ASKPASS"] = str(REPO / "src" / "tui_askpass.sh")
     started = time.monotonic()
-    child = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                             text=True, cwd=REPO)
+    streaming = command.encoding == "lines"
+    child = subprocess.Popen(
+        argv,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if streaming else subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        cwd=REPO,
+        env=env,
+        start_new_session=os.name == "posix",
+    )
     with _RUNNING_LOCK:
         _RUNNING.add(child)
+        _RUNNING_BY_ID[run_id] = child
     try:
-        stdout, stderr = child.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        child.kill()
-        child.communicate()
-        return RunResult(run_id, command, failure=f"timed out after {timeout}s", argv=tokens, elapsed=time.monotonic() - started)
+        if streaming:
+            output_lines: List[str] = []
+            assert child.stdout is not None
+            for raw_line in child.stdout:
+                line = raw_line.rstrip("\r\n")
+                output_lines.append(line)
+                if len(output_lines) > STREAM_TAIL_LINES:
+                    del output_lines[:-STREAM_TAIL_LINES]
+                if on_line is not None:
+                    on_line(line)
+            child.wait()
+            stdout = "\n".join(output_lines)
+            stderr = ""
+        else:
+            try:
+                stdout, stderr = child.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                _terminate_child(child)
+                child.communicate()
+                return RunResult(run_id, command, failure=f"timed out after {timeout}s", argv=tokens, elapsed=time.monotonic() - started)
     finally:
         with _RUNNING_LOCK:
             _RUNNING.discard(child)
+            if _RUNNING_BY_ID.get(run_id) is child:
+                _RUNNING_BY_ID.pop(run_id, None)
     proc = subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
-    if child.returncode < 0:  # stopped by terminate_all (or a signal)
+    if child.returncode < 0 and not streaming:
         return RunResult(run_id, command, failure="stopped", argv=tokens, returncode=child.returncode,
                          elapsed=time.monotonic() - started)
     elapsed = time.monotonic() - started
-    raw = _first_json(proc.stdout)
+    raw = proc.stdout if streaming else _first_json(proc.stdout)
     if raw is None and command.encoding in {"text", "lines", "exit"}:
         raw = proc.stdout
     try:
-        envelope = validate_output(raw, command.emits, **command.normalize_kwargs(proc.returncode))
+        validation_code = 0 if streaming and child.returncode < 0 else proc.returncode
+        envelope = validate_output(raw, command.emits, **command.normalize_kwargs(validation_code))
     except Exception as exc:  # contract violation: show it, never guess
         reason = (proc.stderr.strip().splitlines() or [""])[-1] if proc.returncode not in command.success else ""
         detail = reason or str(exc).splitlines()[0]
@@ -150,6 +190,45 @@ def run_live(run_id: str, command: CommandSpec, args: Optional[Dict[str, Any]] =
     dumped = envelope.model_dump(mode="json")
     return RunResult(run_id, command, dumped["data"], dumped.get("errors", []), argv=tokens,
                      returncode=proc.returncode, elapsed=elapsed)
+
+
+def _terminate_child(child: subprocess.Popen) -> None:
+    try:
+        if os.name == "posix":
+            import signal
+
+            os.killpg(child.pid, signal.SIGTERM)
+        elif child.poll() is None:
+            child.terminate()
+    except OSError:
+        try:
+            child.terminate()
+        except Exception:
+            pass
+
+    def force_kill_if_needed() -> None:
+        time.sleep(2)
+        try:
+            if os.name == "posix":
+                import signal
+
+                os.killpg(child.pid, signal.SIGKILL)
+            elif child.poll() is None:
+                child.kill()
+        except OSError:
+            pass
+
+    threading.Thread(target=force_kill_if_needed, daemon=True).start()
+
+
+def stop_run(run_id: str) -> bool:
+    """Stop one active page run, including subprocesses it started."""
+    with _RUNNING_LOCK:
+        child = _RUNNING_BY_ID.get(run_id)
+    if child is None:
+        return False
+    _terminate_child(child)
+    return True
 
 
 def execute(run_id: str, command: CommandSpec, *, replay: bool, timeout: int = 300) -> RunResult:
@@ -164,8 +243,15 @@ def executor_for(replay_mode: bool) -> Executor:
 class RunScheduler:
     """Plans and executes a page's runs; caches results for the page visit."""
 
-    def __init__(self, page: PageSpec, commands: Dict[str, CommandSpec], executor: Executor) -> None:
+    def __init__(
+        self,
+        page: PageSpec,
+        commands: Dict[str, CommandSpec],
+        executor: Executor,
+        stream_output: Optional[StreamOutput] = None,
+    ) -> None:
         self.page, self.commands, self.executor = page, commands, executor
+        self.stream_output = stream_output
         self.runs: Dict[str, RunSpec] = {run.id: run for run in page.runs}
         self.results: Dict[str, RunResult] = {}
         self.executions: List[str] = []   # every run id actually executed, in order
@@ -249,7 +335,13 @@ class RunScheduler:
                 unfilled = [k for k, v in values.items() if isinstance(v, str) and v.startswith("{") and v.endswith("}")]
                 if unfilled:  # e.g. an on_select run before any row was selected
                     return RunResult(run_id, self.command(run_id), failure=f"needs {', '.join(unfilled)}")
-                return self.executor(run_id, self.command(run_id), values)
+                command = self.command(run_id)
+                if self.executor is run_live and command.encoding == "lines":
+                    on_line = None
+                    if self.stream_output is not None:
+                        on_line = lambda line: self.stream_output(run_id, line)
+                    return run_live(run_id, command, values, on_line=on_line)
+                return self.executor(run_id, command, values)
 
             with ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool:
                 for result in pool.map(one, todo):

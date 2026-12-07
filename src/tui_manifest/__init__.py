@@ -438,6 +438,8 @@ def check_bindings(
                 continue
             envelope, status = command_envelope(command, fixtures)
             if envelope is None:
+                if command.envelope_kind == "stream" and "stream" in component.accepts:
+                    continue  # live streams have no static fixture to project
                 problems.append(f"{where}: cannot check binding, {command.id} contract is {status}")
                 continue
             dumped = envelope.model_dump(mode="json")
